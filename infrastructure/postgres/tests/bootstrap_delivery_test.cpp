@@ -176,6 +176,97 @@ public:
   }
 };
 
+// Scope-aware authorization double for the plugin create-with-recipient case. It mirrors the two
+// Identity behaviors that matter here: each RPC method policy admits only its declared resource
+// kinds (proto scope_kinds) and the rules decide the exact scope grant. The caller may hold the
+// parent installation grant for an instance UUID that Runtime allocated during the create command,
+// so the exact instance check must deny and the create-policy installation fallback must authorize.
+class ScopeAwareAuthorization final : public t::RuntimeAuthorizationPort {
+public:
+  struct Requested {
+    std::string method;
+    t::ResourceRef resource;
+    bool operator==(const Requested&) const = default;
+  };
+  bool available() const noexcept override {
+    return true;
+  }
+  void clear() {
+    rules_.clear();
+    requested_.clear();
+  }
+  void allow(t::ResourceKind kind, const std::string& id) {
+    rules_.push_back({kind, id, std::nullopt});
+  }
+  void deny(t::ResourceKind kind, const std::string& id) {
+    rules_.push_back({kind, id, t::ErrorCode::PermissionDenied});
+  }
+  void fail(t::ResourceKind kind, const std::string& id, t::ErrorCode code) {
+    rules_.push_back({kind, id, code});
+  }
+  const std::vector<Requested>& requested() const noexcept {
+    return requested_;
+  }
+  t::Outcome<t::RuntimeAuthorizationDecision>
+  check(const t::RuntimeAuthorizationRequest& request) override {
+    // Identity rejects a scope kind that the RPC method policy does not declare before evaluating
+    // any grant (for example RESOURCE_INSTALLATION on ReportPluginBootstrapDelivery). The fallback
+    // must therefore re-check under the create command's method policy.
+    for (const auto& resource : request.scope) {
+      requested_.push_back({request.method, resource});
+      if (!method_scope_allowed(request.method, resource.kind)) {
+        return t::Failure{t::ErrorCode::InvalidArgument, t::Acceptance::NotAccepted,
+                          t::Recovery::CorrectInput, std::nullopt, std::nullopt};
+      }
+    }
+    for (const auto& resource : request.scope) {
+      bool matched = false;
+      std::optional<t::ErrorCode> failure;
+      for (const auto& rule : rules_) {
+        if (rule.kind != resource.kind || rule.id != resource.id.value) {
+          continue;
+        }
+        matched = true;
+        failure = rule.failure;
+        break;
+      }
+      if (!matched) {
+        return t::Failure{t::ErrorCode::PermissionDenied, t::Acceptance::NotAccepted,
+                          t::Recovery::ReadCurrent, std::nullopt, std::nullopt};
+      }
+      if (failure) {
+        return t::Failure{*failure, t::Acceptance::NotAccepted, t::Recovery::ReadCurrent,
+                          std::nullopt, std::nullopt};
+      }
+    }
+    return t::RuntimeAuthorizationDecision{
+        true, request.authentication.subject, request.permission, request.scope, {1}, wall_clock(),
+        {}};
+  }
+
+private:
+  struct Rule {
+    t::ResourceKind kind;
+    std::string id;
+    std::optional<t::ErrorCode> failure;
+  };
+  static bool method_scope_allowed(std::string_view method, t::ResourceKind kind) {
+    if (method == "kiarabot.v1.RuntimeService/CreateInstance") {
+      return kind == t::ResourceKind::Installation;
+    }
+    if (method == "kiarabot.v1.RuntimeService/ReportPluginBootstrapDelivery" ||
+        method == "kiarabot.v1.RuntimeService/ReissuePluginBootstrap") {
+      return kind == t::ResourceKind::Instance;
+    }
+    if (method == "kiarabot.v1.RuntimeService/ReportAdapterBootstrapDelivery") {
+      return kind == t::ResourceKind::Account;
+    }
+    return true;
+  }
+  std::vector<Rule> rules_;
+  std::vector<Requested> requested_;
+};
+
 t::CommandContext context(const std::string& method, std::string_view key,
                           const std::string& request_id, t::ResourceRef resource) {
   const auto now = wall_clock();
@@ -205,6 +296,30 @@ void seed_account_and_binding(t::RuntimeUnitOfWorkFactory& factory, const std::s
       t::ResourceId{account}, t::InstanceId{adapter_instance}, {1}, t::LifecycleState::Active};
   take(work->adapter_bindings().save(binding, std::nullopt), "seed binding");
   require(work->commit() == t::CommitResult::Committed, "seed commit");
+}
+
+void seed_installation_and_instance(t::RuntimeUnitOfWorkFactory& factory,
+                                    const std::string& installation, const std::string& plugin_type,
+                                    const std::string& instance) {
+  auto work = take(factory.begin(), "plugin seed begin");
+  t::PluginInstallation installation_record{t::InstallationId{installation},
+                                            t::ResourceId{plugin_type},
+                                            {1},
+                                            t::LifecycleState::Active,
+                                            {}};
+  take(work->installations().save(installation_record, std::nullopt), "seed installation");
+  t::PluginInstance instance_record{t::InstanceId{instance},
+                                    t::InstallationId{installation},
+                                    t::ResourceId{plugin_type},
+                                    {1},
+                                    {1},
+                                    std::nullopt,
+                                    {1},
+                                    t::LifecycleState::Active,
+                                    std::nullopt,
+                                    t::DesiredState::Running};
+  take(work->instances().save(instance_record, std::nullopt), "seed instance");
+  require(work->commit() == t::CommitResult::Committed, "plugin seed commit");
 }
 
 void disable_binding(t::RuntimeUnitOfWorkFactory& factory, const std::string& account) {
@@ -454,6 +569,138 @@ void run(std::uint16_t port, const std::filesystem::path& root,
   const auto delivery = current_delivery(*factory, account_resource);
   require(delivery.has_value() && delivery->credential_version > 0,
           "the durable delivery history remains queryable without secrets");
+
+  // W3-04: plugin create-with-recipient. Runtime allocates the instance UUID during the create
+  // command, so Control's delegation is scoped to the parent installation; the exact instance
+  // authorization cannot succeed yet. The report for that same command must fall back to the
+  // create-command authority instead of leaving the delivery intent PENDING.
+  const auto plugin_installation = uuid(8000);
+  const auto plugin_type = uuid(8001);
+  const auto plugin_instance = uuid(8002);
+  seed_installation_and_instance(*factory, plugin_installation, plugin_type, plugin_instance);
+  const auto plugin_instance_resource =
+      t::ResourceRef{t::ResourceKind::Instance, {plugin_instance}};
+  const auto plugin_installation_resource =
+      t::ResourceRef{t::ResourceKind::Installation, {plugin_installation}};
+  ScopeAwareAuthorization plugin_authorization;
+  auto plugin_application =
+      take(t::runtime_resources_detail::make_runtime_bootstrap_delivery_application(
+               {*factory, ids, secrets, plugin_authorization}),
+           "plugin delivery application");
+  // First issue persists the PENDING intent. Control authorizes plugin reissue on the instance
+  // scope, so that exact grant is available for this step.
+  plugin_authorization.allow(t::ResourceKind::Instance, plugin_instance);
+  t::ReissueBootstrapCommand plugin_issue;
+  plugin_issue.context = context("kiarabot.v1.RuntimeService/ReissuePluginBootstrap",
+                                 "plugin-bootstrap-key-0001", uuid(8100), plugin_instance_resource);
+  plugin_issue.resource = plugin_instance_resource;
+  plugin_issue.recipient_id = "instance-bootstrap";
+  auto plugin_issued =
+      take(plugin_application->reissue(plugin_issue, t::BootstrapPeerFamily::Plugin),
+           "plugin first issue");
+  require(plugin_issued.plaintext.size() == 64 &&
+              plugin_issued.delivery.state == t::BootstrapDeliveryState::Pending &&
+              plugin_issued.delivery.credential_version == 1,
+          "plugin first issue persists the pending delivery intent");
+  auto plugin_report = t::ReportBootstrapDeliveryCommand{};
+  plugin_report.resource = plugin_instance_resource;
+  plugin_report.delivery_id = plugin_issued.delivery.delivery_id;
+  plugin_report.recipient_id = "instance-bootstrap";
+  plugin_report.credential_version = 1;
+  plugin_report.state = t::BootstrapDeliveryState::Delivered;
+  plugin_report.receipt_id = "plugin-receipt-0001";
+  plugin_report.observed_at = wall_clock();
+  plugin_report.control_peer_authorized = true;
+  const auto plugin_report_context = [&](std::string_view key, std::uint64_t request) {
+    return context("kiarabot.v1.RuntimeService/ReportPluginBootstrapDelivery", key, uuid(request),
+                   plugin_instance_resource);
+  };
+  // No parent grant: the exact instance denial (INVALID_ARGUMENT here) stays the returned failure
+  // and the create-policy installation fallback is attempted but denied.
+  plugin_authorization.clear();
+  plugin_authorization.fail(t::ResourceKind::Instance, plugin_instance,
+                            t::ErrorCode::InvalidArgument);
+  auto denied_report = plugin_report;
+  denied_report.context = plugin_report_context("plugin-report-key-0001", 8101);
+  require(rejects(plugin_application->report(denied_report, t::BootstrapPeerFamily::Plugin),
+                  t::ErrorCode::InvalidArgument),
+          "plugin report without a parent grant keeps the original denial");
+  require(plugin_authorization.requested().size() == 2 &&
+              plugin_authorization.requested()[0].method ==
+                  "kiarabot.v1.RuntimeService/ReportPluginBootstrapDelivery" &&
+              plugin_authorization.requested()[0].resource == plugin_instance_resource &&
+              plugin_authorization.requested()[1].method ==
+                  "kiarabot.v1.RuntimeService/CreateInstance" &&
+              plugin_authorization.requested()[1].resource == plugin_installation_resource,
+          "failed report attempts the create-command installation fallback");
+  const auto plugin_pending = current_delivery(*factory, plugin_instance_resource);
+  require(plugin_pending.has_value() && plugin_pending->state == t::BootstrapDeliveryState::Pending,
+          "a denied report leaves the delivery intent pending");
+  // Real Identity shape: the exact instance check is a grant denial (PERMISSION_DENIED); the
+  // create-policy parent installation check authorizes.
+  plugin_authorization.clear();
+  plugin_authorization.deny(t::ResourceKind::Instance, plugin_instance);
+  plugin_authorization.allow(t::ResourceKind::Installation, plugin_installation);
+  auto delivered_report = plugin_report;
+  delivered_report.context = plugin_report_context("plugin-report-key-0002", 8102);
+  auto plugin_reported =
+      take(plugin_application->report(delivered_report, t::BootstrapPeerFamily::Plugin),
+           "plugin report with installation-scope authorization");
+  require(plugin_reported.state == t::BootstrapDeliveryState::Delivered,
+          "plugin report falls back to the parent installation scope");
+  require(plugin_authorization.requested().size() == 2 &&
+              plugin_authorization.requested()[0].method ==
+                  "kiarabot.v1.RuntimeService/ReportPluginBootstrapDelivery" &&
+              plugin_authorization.requested()[0].resource == plugin_instance_resource &&
+              plugin_authorization.requested()[1].method ==
+                  "kiarabot.v1.RuntimeService/CreateInstance" &&
+              plugin_authorization.requested()[1].resource == plugin_installation_resource,
+          "exact instance authorization is attempted before the installation fallback");
+  // Robustness: an INVALID_ARGUMENT first failure (e.g. proof/scope shape) also falls back.
+  plugin_authorization.clear();
+  plugin_authorization.fail(t::ResourceKind::Instance, plugin_instance,
+                            t::ErrorCode::InvalidArgument);
+  plugin_authorization.allow(t::ResourceKind::Installation, plugin_installation);
+  auto retried_report = plugin_report;
+  retried_report.context = plugin_report_context("plugin-report-key-0003", 8103);
+  auto plugin_retried =
+      take(plugin_application->report(retried_report, t::BootstrapPeerFamily::Plugin),
+           "plugin report with a scope-shape denial still falls back");
+  require(plugin_retried.state == t::BootstrapDeliveryState::Delivered,
+          "repeated delivered evidence stays delivered");
+  // Wrong delivery identity and a superseded version still fail closed through the same path.
+  plugin_authorization.clear();
+  plugin_authorization.deny(t::ResourceKind::Instance, plugin_instance);
+  plugin_authorization.allow(t::ResourceKind::Installation, plugin_installation);
+  auto plugin_unknown_delivery = plugin_report;
+  plugin_unknown_delivery.context = plugin_report_context("plugin-report-key-0004", 8104);
+  plugin_unknown_delivery.delivery_id = uuid(8199);
+  require(
+      rejects(plugin_application->report(plugin_unknown_delivery, t::BootstrapPeerFamily::Plugin),
+              t::ErrorCode::NotFound),
+      "plugin report with an unknown delivery id is not found");
+  auto plugin_stale = plugin_report;
+  plugin_stale.context = plugin_report_context("plugin-report-key-0005", 8105);
+  plugin_stale.credential_version = 2;
+  require(rejects(plugin_application->report(plugin_stale, t::BootstrapPeerFamily::Plugin),
+                  t::ErrorCode::Conflict),
+          "plugin report for a superseded credential version conflicts");
+  // The verified Control peer precondition still precedes any owner authorization.
+  plugin_authorization.clear();
+  plugin_authorization.allow(t::ResourceKind::Instance, plugin_instance);
+  const auto requested_before = plugin_authorization.requested().size();
+  auto plugin_untrusted = plugin_report;
+  plugin_untrusted.context = plugin_report_context("plugin-report-key-0006", 8106);
+  plugin_untrusted.control_peer_authorized = false;
+  require(rejects(plugin_application->report(plugin_untrusted, t::BootstrapPeerFamily::Plugin),
+                  t::ErrorCode::PermissionDenied),
+          "plugin report without the verified Control peer fails closed");
+  require(plugin_authorization.requested().size() == requested_before,
+          "an untrusted report never consults owner authorization");
+  const auto plugin_delivery = current_delivery(*factory, plugin_instance_resource);
+  require(plugin_delivery.has_value() &&
+              plugin_delivery->state == t::BootstrapDeliveryState::Delivered,
+          "the plugin delivery intent is durably delivered");
 }
 } // namespace
 

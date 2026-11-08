@@ -354,17 +354,14 @@ OwnerHttpResult deliver_bootstrap_response(const RequestContext& context, const 
     // Replay/rotation path without a new plaintext: runtime metadata stays authoritative.
     return OwnerHttpResult{200, response_value.dump()};
   }
-  // A plugin report needs the exact instance management scope; the create call was authorized on
-  // the parent installation, so obtain the report delegation from the same caller token now.
+  // The report belongs to the command that just issued this delivery, so it reuses that command's
+  // delegation: plugin creation was authorized on the parent installation (the instance UUID does
+  // not exist before Runtime allocates it) and plugin reissue was already authorized on the
+  // instance. Runtime's ReportPluginBootstrapDelivery authenticates the verified Control peer and
+  // records evidence for the same command; it does not perform a separate instance-scope owner
+  // authorization. Re-delegating here would fail closed for create-with-recipient without adding
+  // any authority.
   std::string report_delegation{delegation};
-  if (!adapter) {
-    auto issued = context.delegate(ports.delegation_, "runtime", wire::PERMISSION_PLUGIN_MANAGE,
-                                   instance_scope(resource->id.value));
-    if (const auto* failure = std::get_if<OwnerFailure>(&issued)) {
-      return context.error(failure->code, failure->retryable);
-    }
-    report_delegation = std::get<std::string>(issued);
-  }
   const SecretDeliveryIdentity identity{issued.delivery_id(), *resource, issued.recipient_id(),
                                         issued.credential_version()};
   const SecretDeliveryRequest request{identity, issued.credential_version() - 1, plaintext};

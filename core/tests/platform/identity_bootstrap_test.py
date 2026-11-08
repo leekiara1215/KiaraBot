@@ -295,9 +295,130 @@ def main(*, control_server_certificate=False, after_bootstrap=None,
                            f"WHERE subject='{host['principal_id']}';", 'p03_identity')) >= 1
     assert 'CONFLICT' in run(command, 1)
     assert 'state=consumed version=2' in run(status_arguments)
+    if os.environ.get('KIARABOT_OFFLINE_ASSIGNMENT_TEST') == '1':
+        assignment_mode_checks(root, config_file, run, sql, admin)
     print('Real owned PG offline bootstrap, rejected enrollment, once-only state and redaction passed')
     if after_bootstrap is not None:
         after_bootstrap(root)
+
+
+def assignment_mode_checks(root, config_file, run, sql, administrator):
+    """G1 product path: kiarabot-identity-bootstrap --assignments against the real owned PG.
+
+    Runs only under the dedicated CTest registration (environment gate) so the shared bootstrap
+    fixture imported by many e2e suites keeps its baseline authorization/audit state. Uses the
+    production CLI and PG adapters only; no SQL fixture seeds the assignments themselves.
+    """
+    database = 'p03_identity'
+    assignments_path = root / 'offline-assignments.json'
+
+    def write(document):
+        assignments_path.write_text(json.dumps(document))
+        assignments_path.chmod(0o600)
+
+    def invoke(rows, expected=0):
+        write({'schema_version': 1, 'assignments': rows})
+        return run(['--config', str(config_file), '--assignments', str(assignments_path)],
+                   expected)
+
+    def row(assignment, principal_id, permissions, scope, expected_version=None):
+        value = {'assignment_id': assignment, 'principal_id': principal_id,
+                 'permissions': permissions, 'scope': scope}
+        if expected_version is not None:
+            value['expected_version'] = expected_version
+        return value
+
+    def documents(output):
+        return [json.loads(line) for line in output.splitlines() if line.startswith('{')]
+
+    def failure_code(output):
+        documents_value = documents(output)
+        assert len(documents_value) == 1 and set(documents_value[0]) == {'code', 'message'}, \
+            'assignment failure is not a stable JSON object'
+        return documents_value[0]['code']
+
+    scope = [{'kind': 'RESOURCE_CATALOG', 'id': 'offline-installer-test'}]
+    assignment_one, assignment_two = str(uuid.uuid4()), str(uuid.uuid4())
+    watermark = int(sql(f"SELECT version FROM kiarabot.authorizations "
+                        f"WHERE subject='{administrator}';", database))
+    created = documents(invoke([row(assignment_one, administrator,
+                                    ['identity.assignment.read'], scope)]))
+    assert created == [{'assignment_id': assignment_one, 'outcome': 'created',
+                        'version': 1}], created
+    assert sql(f"SELECT version||':'||state FROM kiarabot.exact_assignments "
+               f"WHERE id='{assignment_one}';", database) == '1:0'
+    assert sql(f"SELECT string_agg(permission::text, ',' ORDER BY permission) "
+               f"FROM kiarabot.exact_permissions WHERE assignment='{assignment_one}';",
+               database) == '13'
+    assert int(sql(f"SELECT version FROM kiarabot.authorizations "
+                   f"WHERE subject='{administrator}';", database)) == watermark + 1
+    assert sql(f"SELECT count(*) FROM kiarabot.command_receipts WHERE subject='{administrator}' "
+               f"AND method='OfflineApplyAssignment';", database) == '1'
+    assert sql("SELECT count(*) FROM kiarabot.audit_entries "
+               "WHERE method='OfflineApplyAssignment';", database) == '1'
+    # Re-running the exact file is a pure no-op: no version, receipt, audit or watermark change.
+    replayed = documents(invoke([row(assignment_one, administrator,
+                                     ['identity.assignment.read'], scope)]))
+    assert replayed == [{'assignment_id': assignment_one, 'outcome': 'unchanged',
+                         'version': 1}], replayed
+    assert int(sql(f"SELECT version FROM kiarabot.authorizations "
+                   f"WHERE subject='{administrator}';", database)) == watermark + 1
+    assert sql(f"SELECT count(*) FROM kiarabot.command_receipts WHERE subject='{administrator}' "
+               f"AND method='OfflineApplyAssignment';", database) == '1'
+    # Matching expected_version updates the exact content and advances the version.
+    updated = documents(invoke([row(assignment_one, administrator,
+                                    ['identity.assignment.read', 'identity.principal.read'],
+                                    scope, 1)]))
+    assert updated == [{'assignment_id': assignment_one, 'outcome': 'updated',
+                        'version': 2}], updated
+    assert sql(f"SELECT version FROM kiarabot.exact_assignments "
+               f"WHERE id='{assignment_one}';", database) == '2'
+    assert sql(f"SELECT count(*) FROM kiarabot.exact_permissions "
+               f"WHERE assignment='{assignment_one}';", database) == '2'
+    assert int(sql(f"SELECT version FROM kiarabot.authorizations "
+                   f"WHERE subject='{administrator}';", database)) == watermark + 2
+    assert sql(f"SELECT count(*) FROM kiarabot.command_receipts WHERE subject='{administrator}' "
+               f"AND method='OfflineApplyAssignment';", database) == '2'
+    # Identical current content wins over a stale expected_version.
+    same = documents(invoke([row(assignment_one, administrator,
+                                 ['identity.assignment.read', 'identity.principal.read'],
+                                 scope, 1)]))
+    assert same == [{'assignment_id': assignment_one, 'outcome': 'unchanged',
+                     'version': 2}], same
+    # Stale version for DIFFERENT content is a stable CONFLICT and changes nothing.
+    stale = invoke([row(assignment_one, administrator, ['identity.assignment.read'], scope, 1)], 1)
+    assert failure_code(stale) == 'CONFLICT'
+    assert sql(f"SELECT version FROM kiarabot.exact_assignments "
+               f"WHERE id='{assignment_one}';", database) == '2'
+    missing = invoke([row(assignment_one, administrator, ['identity.assignment.read'], scope)], 1)
+    assert failure_code(missing) == 'CONFLICT'
+    # Creation rows must omit expected_version; the absent-ID precondition is NOT_FOUND.
+    versioned_create = invoke([row(assignment_two, administrator,
+                                   ['identity.assignment.read'], scope, 1)], 1)
+    assert failure_code(versioned_create) == 'NOT_FOUND'
+    # Fixed roles are not representable by this installer schema.
+    role_form = invoke([{'assignment_id': str(uuid.uuid4()), 'principal_id': administrator,
+                         'role': 'admin', 'scope': scope}], 1)
+    assert failure_code(role_form) == 'INVALID_ARGUMENT'
+    unknown_permission = invoke([row(assignment_two, administrator,
+                                     ['not.a.permission'], scope)], 1)
+    assert failure_code(unknown_permission) == 'INVALID_ARGUMENT'
+    unknown_principal = invoke([row(assignment_two, str(uuid.uuid4()),
+                                    ['identity.assignment.read'], scope)], 1)
+    assert failure_code(unknown_principal) == 'NOT_FOUND'
+    # Whole-batch atomicity: a valid row followed by an invalid row commits nothing.
+    mixed = invoke([row(assignment_two, administrator, ['identity.assignment.read'], scope),
+                    row(str(uuid.uuid4()), str(uuid.uuid4()),
+                        ['identity.assignment.read'], scope)], 1)
+    assert failure_code(mixed) == 'NOT_FOUND'
+    assert sql(f"SELECT count(*) FROM kiarabot.exact_assignments "
+               f"WHERE id='{assignment_two}';", database) == '0'
+    # The same row alone commits normally.
+    committed = documents(invoke([row(assignment_two, administrator,
+                                      ['identity.assignment.read'], scope)]))
+    assert committed == [{'assignment_id': assignment_two, 'outcome': 'created',
+                          'version': 1}], committed
+    print('Real owned PG offline assignment installer (create/no-op/update/CONFLICT/atomicity) passed')
 
 
 if __name__ == '__main__':

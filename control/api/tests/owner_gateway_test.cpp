@@ -4,6 +4,8 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -63,6 +65,10 @@ struct FakeDelegation final : target::DelegationPort {
   std::optional<wire::ResourceScope> selected;
   wire::ResourceRef last_catalog;
   wire::ResourceKind child_kind = wire::RESOURCE_KIND_UNSPECIFIED;
+  // Optional per-request policy: tests can mimic the real Identity refusal for a scope the caller
+  // cannot manage (for example a brand-new instance UUID) without inventing a second port.
+  std::function<std::optional<target::OwnerFailure>(wire::Permission, const wire::ResourceScope&)>
+      failure_for;
   target::OwnerOutcome<wire::ResourceScope>
   catalog_scope(wire::Permission, const wire::ResourceRef& catalog, wire::ResourceKind kind,
                 const std::optional<wire::ResourceScope>& selection, std::string_view,
@@ -96,6 +102,11 @@ struct FakeDelegation final : target::DelegationPort {
     permission = permission_value;
     scope_resources = scope.resources_size();
     last_scope = scope;
+    if (failure_for) {
+      if (auto denied = failure_for(permission_value, scope)) {
+        return *denied;
+      }
+    }
     if (failure) {
       return *failure;
     }
@@ -219,6 +230,22 @@ struct FakeResources final : target::RuntimeResourcesPort {
   wire::RuntimeSetDesiredStateRequest last_state;
   wire::RuntimeUpdateActionPolicyRequest last_policy;
   wire::RuntimeUpdateConfigRequest last_config;
+  // Fixed-recipient delivery fixtures. Defaults keep every existing route on the legacy no-sink
+  // shape; only the delivery tests opt in.
+  bool emit_binding_delivery = false;
+  bool emit_instance_delivery = false;
+  bool emit_reissue_delivery = false;
+  std::string adapter_recipient = "adapter-recipient-1";
+  std::string instance_recipient = "instance-recipient-1";
+  int adapter_report_calls = 0;
+  int plugin_report_calls = 0;
+  std::string last_adapter_report_delegation;
+  std::string last_plugin_report_delegation;
+  wire::RuntimeReportAdapterBootstrapDeliveryRequest last_adapter_report;
+  wire::RuntimeReportPluginBootstrapDeliveryRequest last_plugin_report;
+  static std::string first_credential(char fill) {
+    return std::string(64, fill);
+  }
   template <typename Response> target::OwnerOutcome<Response> ok(Response response) const {
     if (failure) {
       return *failure;
@@ -232,7 +259,17 @@ struct FakeResources final : target::RuntimeResourcesPort {
     wire::RuntimeBindAdapterResponse response;
     *response.mutable_binding() = input.binding();
     response.mutable_operation()->set_operation_id("operation-1");
-    response.set_bootstrap_credential("must-not-leak");
+    if (emit_binding_delivery) {
+      response.set_bootstrap_credential(first_credential('b'));
+      auto* delivery = response.mutable_delivery();
+      delivery->set_delivery_id("delivery-adapter-1");
+      delivery->mutable_resource()->set_kind(wire::RESOURCE_ACCOUNT);
+      delivery->mutable_resource()->set_id(input.binding().account_id());
+      delivery->set_recipient_id(adapter_recipient);
+      delivery->set_credential_version(1);
+    } else {
+      response.set_bootstrap_credential("must-not-leak");
+    }
     return ok(response);
   }
   target::OwnerOutcome<wire::RuntimeUnbindAdapterResponse>
@@ -252,11 +289,73 @@ struct FakeResources final : target::RuntimeResourcesPort {
     return ok(response);
   }
   target::OwnerOutcome<wire::RuntimeCreateInstanceResponse>
-  create_instance(const wire::RuntimeCreateInstanceRequest&, std::string_view) override {
+  create_instance(const wire::RuntimeCreateInstanceRequest& input, std::string_view) override {
     ++calls;
     wire::RuntimeCreateInstanceResponse response;
     response.mutable_instance()->set_instance_id("instance-1");
-    response.set_bootstrap_credential("must-not-leak");
+    if (emit_instance_delivery) {
+      response.set_bootstrap_credential(first_credential('c'));
+      auto* delivery = response.mutable_delivery();
+      delivery->set_delivery_id("delivery-plugin-1");
+      delivery->mutable_resource()->set_kind(wire::RESOURCE_INSTANCE);
+      delivery->mutable_resource()->set_id("instance-1");
+      delivery->set_recipient_id(input.bootstrap_recipient_id().empty()
+                                     ? instance_recipient
+                                     : input.bootstrap_recipient_id());
+      delivery->set_credential_version(1);
+    } else {
+      response.set_bootstrap_credential("must-not-leak");
+    }
+    return ok(response);
+  }
+  target::OwnerOutcome<wire::RuntimeReissueBootstrapResponse>
+  reissue_plugin_bootstrap(const wire::RuntimeReissuePluginBootstrapRequest& input,
+                           std::string_view) override {
+    ++calls;
+    wire::RuntimeReissueBootstrapResponse response;
+    if (emit_reissue_delivery) {
+      response.set_bootstrap_credential(first_credential('d'));
+      auto* delivery = response.mutable_delivery();
+      delivery->set_delivery_id("delivery-plugin-reissue-1");
+      delivery->mutable_resource()->set_kind(wire::RESOURCE_INSTANCE);
+      delivery->mutable_resource()->set_id(input.instance_id());
+      delivery->set_recipient_id(input.recipient_id());
+      delivery->set_credential_version(2);
+    } else {
+      response.set_bootstrap_credential("must-not-leak");
+    }
+    return ok(response);
+  }
+  target::OwnerOutcome<wire::RuntimeGetBootstrapDeliveryResponse>
+  report_adapter_bootstrap_delivery(const wire::RuntimeReportAdapterBootstrapDeliveryRequest& input,
+                                    std::string_view delegation) override {
+    ++adapter_report_calls;
+    last_adapter_report = input;
+    last_adapter_report_delegation = std::string{delegation};
+    wire::RuntimeGetBootstrapDeliveryResponse response;
+    auto* delivery = response.mutable_delivery();
+    delivery->set_delivery_id(input.report().delivery_id());
+    delivery->mutable_resource()->set_kind(wire::RESOURCE_ACCOUNT);
+    delivery->mutable_resource()->set_id(input.account_id());
+    delivery->set_recipient_id(input.report().recipient_id());
+    delivery->set_credential_version(input.report().credential_version());
+    delivery->set_state(input.report().state());
+    return ok(response);
+  }
+  target::OwnerOutcome<wire::RuntimeGetBootstrapDeliveryResponse>
+  report_plugin_bootstrap_delivery(const wire::RuntimeReportPluginBootstrapDeliveryRequest& input,
+                                   std::string_view delegation) override {
+    ++plugin_report_calls;
+    last_plugin_report = input;
+    last_plugin_report_delegation = std::string{delegation};
+    wire::RuntimeGetBootstrapDeliveryResponse response;
+    auto* delivery = response.mutable_delivery();
+    delivery->set_delivery_id(input.report().delivery_id());
+    delivery->mutable_resource()->set_kind(wire::RESOURCE_INSTANCE);
+    delivery->mutable_resource()->set_id(input.instance_id());
+    delivery->set_recipient_id(input.report().recipient_id());
+    delivery->set_credential_version(input.report().credential_version());
+    delivery->set_state(input.report().state());
     return ok(response);
   }
   target::OwnerOutcome<wire::RuntimeSetDesiredStateResponse>
@@ -358,6 +457,51 @@ struct FakeResources final : target::RuntimeResourcesPort {
     *response.mutable_policy() = input.policy();
     return ok(response);
   }
+};
+// Fixed offline recipient registry is an injected deployment predicate, not request data.
+struct FakeBootstrapRecipients final : target::BootstrapRecipientsPort {
+  bool accepts = false;
+  mutable std::string recipient;
+  mutable wire::ResourceRef resource;
+  bool known(std::string_view recipient_id,
+             const wire::ResourceRef& resource_value) const override {
+    recipient = std::string{recipient_id};
+    resource = resource_value;
+    return accepts;
+  }
+};
+// Fixed-recipient deployment sink double. The application boundary already validates the
+// identity/version/plaintext shape; this only records what the gateway hands over.
+class FakeSecretDeliveryPort final : public target::SecretDeliveryPort {
+public:
+  struct StoredDelivery {
+    target::SecretDeliveryIdentity identity;
+    std::uint64_t expected_version = 0;
+    std::string secret;
+  };
+  std::vector<StoredDelivery> stored;
+  core::target::Outcome<target::SecretDeliveryReceipt>
+  store(const target::SecretDeliveryRequest& request) override {
+    stored.push_back({request.identity, request.expected_version, std::string{request.secret}});
+    return target::SecretDeliveryReceipt{request.identity, target::SecretDeliveryState::Delivered,
+                                         "receipt-1"};
+  }
+  core::target::Outcome<std::optional<target::SecretDeliveryReceipt>>
+  query(const target::SecretDeliveryIdentity&) override {
+    std::abort();
+  }
+};
+// Complete owner-gateway composition for bootstrap delivery: the fixed recipient registry plus a
+// controlled sink are injected exactly as production does.
+struct DeliveryCommands {
+  FakeDelegation delegation;
+  FakeRuntime runtime;
+  FakeResources resources;
+  FakeBootstrapRecipients recipients;
+  FakeSecretDeliveryPort delivery_port;
+  target::SecretDeliveryApplication delivery{delivery_port};
+  target::OwnerGateway gateway{delegation, runtime, nullptr, nullptr,   &resources, nullptr,
+                               nullptr,    nullptr, nullptr, &delivery, &recipients};
 };
 struct FakeOperations final : target::OperationPort {
   std::optional<target::OwnerFailure> failure;
@@ -836,6 +980,163 @@ void owner_commands() {
       request("GET", "/api/v1/tasks/" + std::string{"task-1"} + "?scope=" + scope_json());
   fixture.tasks.failure = target::OwnerFailure{wire::UPSTREAM_UNAVAILABLE, true};
   require(fixture.gateway.handle(unavailable)->status == 503, "task owner unavailable maps 503");
+}
+
+// G2: PUT /adapter-bindings/{accountId} creation omits expected_version (OpenAPI "writes reject
+// missing expected_version except creation"). Control cannot know whether Runtime already holds a
+// binding, so it forwards both shapes and keeps the owner's stable create/update decision.
+void adapter_binding_creation_semantics() {
+  OwnerCommands fixture;
+  auto creation = request("PUT", "/api/v1/adapter-bindings/account-1");
+  creation.body = R"({"binding":{"account_id":"account-1","adapter_instance_id":"adapter-1"}})";
+  auto created = fixture.gateway.handle(creation);
+  require(created && created->status == 200, "creation bind without expected_version is forwarded");
+  require(fixture.resources.last_bind.has_binding() &&
+              !fixture.resources.last_bind.has_expected_version() &&
+              fixture.resources.last_bind.binding().adapter_instance_id() == "adapter-1",
+          "creation bind keeps the version absent and forwards the binding");
+  require(fixture.delegation.permission == wire::PERMISSION_ACCOUNT_MANAGE &&
+              fixture.delegation.scope_resources == 1,
+          "creation bind still delegates account.manage on the account");
+  // Existing-binding updates are adjudicated by Runtime, not rejected as malformed JSON by Control.
+  fixture.resources.failure = target::OwnerFailure{wire::CONFLICT, false};
+  auto updated = fixture.gateway.handle(creation);
+  require(updated && updated->status == 409, "existing binding update keeps owner CONFLICT");
+  fixture.resources.failure = target::OwnerFailure{wire::PERMISSION_DENIED, false};
+  auto revoked = fixture.gateway.handle(creation);
+  require(revoked && revoked->status == 403, "existing binding update keeps owner denial");
+  fixture.resources.failure.reset();
+  auto mismatch = creation;
+  mismatch.body =
+      R"({"binding":{"account_id":"another-account","adapter_instance_id":"adapter-1"}})";
+  require(fixture.gateway.handle(mismatch)->status == 400,
+          "path/body account mismatch still rejected");
+  // DELETE keeps its mandatory precondition; only the creation form of PUT was relaxed.
+  auto removal = request("DELETE", "/api/v1/adapter-bindings/account-1");
+  removal.body = R"({"binding":{"account_id":"account-1","adapter_instance_id":"adapter-1"}})";
+  require(fixture.gateway.handle(removal)->status == 400, "DELETE still requires expected_version");
+  // Fixed offline-recipient validation is unchanged for the creation form.
+  FakeBootstrapRecipients recipients;
+  target::OwnerGateway gated{
+      fixture.delegation,  fixture.runtime, &fixture.principals, &fixture.health,
+      &fixture.resources,  &fixture.tasks,  &fixture.operations, nullptr,
+      &fixture.audit_logs, nullptr,         &recipients};
+  auto delivered = creation;
+  delivered.body =
+      R"({"binding":{"account_id":"account-1","adapter_instance_id":"adapter-1"},"bootstrap_recipient_id":"recipient-1"})";
+  require(gated.handle(delivered)->status == 400, "unknown fixed recipient still rejected");
+  require(recipients.recipient == "recipient-1" &&
+              recipients.resource.kind() == wire::RESOURCE_ACCOUNT &&
+              recipients.resource.id() == "account-1",
+          "recipient validation keeps the account resource binding");
+  recipients.accepts = true;
+  auto accepted = gated.handle(delivered);
+  require(accepted && accepted->status == 200, "known fixed recipient creation proceeds");
+}
+
+// W3-03: plugin creation allocates the instance UUID inside Runtime, so the caller cannot hold an
+// exact instance-scope grant yet. The delivery report for that same create command must reuse the
+// installation-scope delegation instead of issuing a second, impossible instance-scope delegation.
+void plugin_bootstrap_create_with_recipient() {
+  DeliveryCommands fixture;
+  fixture.recipients.accepts = true;
+  fixture.resources.emit_instance_delivery = true;
+  fixture.delegation.failure_for =
+      [](wire::Permission permission,
+         const wire::ResourceScope& scope) -> std::optional<target::OwnerFailure> {
+    if (permission == wire::PERMISSION_PLUGIN_MANAGE && scope.resources_size() == 1 &&
+        scope.resources(0).kind() == wire::RESOURCE_INSTANCE) {
+      // Real Identity refuses a delegation for a scope the caller cannot manage; the brand-new
+      // instance UUID is guaranteed to be one.
+      return target::OwnerFailure{wire::PERMISSION_DENIED, false};
+    }
+    return std::nullopt;
+  };
+  auto create = request("POST", "/api/v1/installations/installation-1/instances");
+  create.body =
+      R"({"installation_id":"installation-1","externally_managed":true,"bootstrap_recipient_id":"instance-recipient-1"})";
+  auto created = fixture.gateway.handle(create);
+  require(created && created->status == 200,
+          "plugin create-with-recipient succeeds with the create delegation");
+  require(fixture.delegation.calls == 1,
+          "delivery report never issues a second instance-scope delegation");
+  require(fixture.delegation.permission == wire::PERMISSION_PLUGIN_MANAGE &&
+              fixture.delegation.scope_resources == 1 &&
+              fixture.delegation.last_scope.resources(0).kind() == wire::RESOURCE_INSTALLATION &&
+              fixture.delegation.last_scope.resources(0).id() == "installation-1",
+          "create delegated plugin.manage on the parent installation only");
+  require(fixture.resources.plugin_report_calls == 1 &&
+              fixture.resources.last_plugin_report_delegation == "delegation-proof",
+          "plugin report reuses the create-command delegation");
+  require(fixture.resources.last_plugin_report.instance_id() == "instance-1" &&
+              fixture.resources.last_plugin_report.report().delivery_id() == "delivery-plugin-1" &&
+              fixture.resources.last_plugin_report.report().state() ==
+                  wire::BOOTSTRAP_DELIVERY_DELIVERED &&
+              fixture.resources.last_plugin_report.report().receipt_id() == "receipt-1",
+          "report carries the sink receipt for the created instance");
+  require(fixture.delivery_port.stored.size() == 1 &&
+              fixture.delivery_port.stored[0].expected_version == 0 &&
+              fixture.delivery_port.stored[0].identity.credential_version == 1 &&
+              fixture.delivery_port.stored[0].identity.resource.kind ==
+                  core::target::ResourceKind::Instance &&
+              fixture.delivery_port.stored[0].identity.delivery_id == "delivery-plugin-1" &&
+              fixture.delivery_port.stored[0].secret.size() == 64,
+          "sink receives the first plugin credential with expected_version 0");
+  require(created->body.find("bootstrap_credential") == std::string::npos &&
+              created->body.find("\"state\":\"BOOTSTRAP_DELIVERY_DELIVERED\"") != std::string::npos,
+          "delivery metadata is projected and the plaintext stays stripped");
+}
+// Adapter binding already used the bind-command delegation for its report; keep that contract
+// covered now that the plugin branch shares the same code path.
+void adapter_bootstrap_bind_with_recipient() {
+  DeliveryCommands fixture;
+  fixture.recipients.accepts = true;
+  fixture.resources.emit_binding_delivery = true;
+  auto bind = request("PUT", "/api/v1/adapter-bindings/account-1");
+  bind.body =
+      R"({"binding":{"account_id":"account-1","adapter_instance_id":"adapter-1"},"bootstrap_recipient_id":"adapter-recipient-1"})";
+  auto bound = fixture.gateway.handle(bind);
+  require(bound && bound->status == 200, "adapter bind-with-recipient succeeds");
+  require(fixture.delegation.calls == 1 &&
+              fixture.delegation.permission == wire::PERMISSION_ACCOUNT_MANAGE &&
+              fixture.delegation.last_scope.resources(0).kind() == wire::RESOURCE_ACCOUNT &&
+              fixture.delegation.last_scope.resources(0).id() == "account-1",
+          "adapter bind delegates account.manage exactly once");
+  require(fixture.resources.adapter_report_calls == 1 &&
+              fixture.resources.last_adapter_report_delegation == "delegation-proof" &&
+              fixture.resources.last_adapter_report.account_id() == "account-1",
+          "adapter report reuses the bind-command delegation");
+  require(fixture.delivery_port.stored.size() == 1 &&
+              fixture.delivery_port.stored[0].expected_version == 0 &&
+              fixture.delivery_port.stored[0].identity.credential_version == 1,
+          "adapter sink receives the first credential with expected_version 0");
+  require(bound->body.find("bootstrap_credential") == std::string::npos &&
+              bound->body.find("\"state\":\"BOOTSTRAP_DELIVERY_DELIVERED\"") != std::string::npos,
+          "adapter delivery metadata is projected and stripped");
+}
+// Reissue was already authorized on the instance scope; its report must not spend a second
+// delegation on the same scope.
+void plugin_bootstrap_reissue_with_recipient() {
+  DeliveryCommands fixture;
+  fixture.recipients.accepts = true;
+  fixture.resources.emit_reissue_delivery = true;
+  auto reissue = request("POST", "/api/v1/instances/instance-1/bootstrap/reissue");
+  reissue.body = R"({"recipient_id":"instance-recipient-1","expected_credential_version":"1"})";
+  auto issued = fixture.gateway.handle(reissue);
+  require(issued && issued->status == 200, "plugin reissue-with-recipient succeeds");
+  require(fixture.delegation.calls == 1 &&
+              fixture.delegation.permission == wire::PERMISSION_PLUGIN_MANAGE &&
+              fixture.delegation.last_scope.resources(0).kind() == wire::RESOURCE_INSTANCE &&
+              fixture.delegation.last_scope.resources(0).id() == "instance-1",
+          "plugin reissue delegates plugin.manage on the instance exactly once");
+  require(fixture.resources.plugin_report_calls == 1 &&
+              fixture.resources.last_plugin_report_delegation == "delegation-proof" &&
+              fixture.resources.last_plugin_report.report().credential_version() == 2,
+          "plugin reissue report reuses the instance delegation");
+  require(fixture.delivery_port.stored.size() == 1 &&
+              fixture.delivery_port.stored[0].expected_version == 1 &&
+              fixture.delivery_port.stored[0].identity.credential_version == 2,
+          "reissue sink compares against the prior credential version");
 }
 
 std::string occurrence_scope() {
@@ -2277,6 +2578,10 @@ int main() {
     principals_catalog();
     sensitive_read_permissions();
     owner_commands();
+    adapter_binding_creation_semantics();
+    plugin_bootstrap_create_with_recipient();
+    adapter_bootstrap_bind_with_recipient();
+    plugin_bootstrap_reissue_with_recipient();
     runtime_catalogs();
     operation_snapshots();
     audit_logs_aggregation();

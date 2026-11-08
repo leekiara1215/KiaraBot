@@ -1,6 +1,10 @@
 #pragma once
 
+#include <optional>
+#include <vector>
+
 #include "kiarabot/core/application/target/identity_security_application.hpp"
+#include "kiarabot/core/ports/target/identity_assignment_fingerprint.hpp"
 
 namespace kiarabot::core::target {
 
@@ -42,6 +46,29 @@ struct IdentityBootstrapReply {
   AdministratorBootstrap marker;
   TimePoint checked_at;
 };
+
+// One caller-identified exact assignment row for the trusted offline installer. Only explicit
+// permission/scope pairs are representable: the offline tool never synthesizes fixed roles, so it
+// cannot accidentally inherit future role allowlists. The assignment ID is the caller's
+// idempotency key; creation rows omit expected_version and update rows must carry the current one.
+struct OfflineAssignmentUpdate {
+  AssignmentId assignment_id;
+  SubjectId principal;
+  std::vector<Permission> permissions;
+  std::vector<ResourceRef> scope;
+  std::optional<ResourceVersion> expected_version;
+};
+struct OfflineAssignmentBatch {
+  IdentityRequestContext context;
+  std::vector<OfflineAssignmentUpdate> assignments;
+};
+enum class OfflineAssignmentOutcome { Created, Updated, Unchanged };
+struct OfflineAssignmentResult {
+  AssignmentId assignment_id;
+  OfflineAssignmentOutcome outcome = OfflineAssignmentOutcome::Unchanged;
+  ResourceVersion version;
+};
+
 struct PeerRegistrationRequest {
   // Extracted by mature TLS adapter from actual transport certificate, never from request JSON.
   Sha256Digest leaf_fingerprint;
@@ -58,6 +85,18 @@ public:
   // Real DER transport evidence -> registration -> crypto without UoW -> current registration.
   Outcome<VerifiedPeer> authenticate_peer(const PeerRegistrationRequest& request,
                                           std::span<const std::byte> presented_chain);
+  // Trusted OFFLINE installer path to converge caller-identified exact assignments. This is NOT an
+  // RPC and never performs online actor authorization: the trust boundary is the OS user who can
+  // read the instance configuration/secret files. The durable AdministratorBootstrap marker
+  // supplies the audit/receipt actor and must already be Consumed. The whole batch is ONE physical
+  // transaction: either every row commits or nothing changes. An absent ID is created (no
+  // expected_version), an existing ID with different content is updated only when expected_version
+  // matches, and identical Active content is a pure no-op (no row/receipt/audit/watermark write).
+  // Revoked IDs are permanent tombstones and never restored or recreated. Fingerprints are
+  // computed by the injected mature port outside every UoW.
+  Outcome<std::vector<OfflineAssignmentResult>>
+  apply_assignments(const OfflineAssignmentBatch& request,
+                    IdentityAssignmentFingerprintPort& fingerprints);
 
 private:
   IdentitySecurityUnitOfWorkFactory& transactions_;

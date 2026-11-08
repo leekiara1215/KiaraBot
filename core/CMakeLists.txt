@@ -142,6 +142,21 @@ target_compile_options(kiarabot_identity_admin_application_test PRIVATE
 add_test(NAME p04_identity_admin_application COMMAND kiarabot_identity_admin_application_test)
 set_tests_properties(p04_identity_admin_application PROPERTIES
   LABELS "p04;unit;security" TIMEOUT 10)
+# Trusted offline installer assignment batch. Pure application test over an in-memory
+# transactional UoW double; no PG/proto/openssl dependency enters the inner layer.
+add_executable(kiarabot_identity_offline_assignments_test
+  tests/platform/identity_offline_assignments_test.cpp)
+target_link_libraries(kiarabot_identity_offline_assignments_test PRIVATE
+  kiarabot_identity_admin_application)
+target_include_directories(kiarabot_identity_offline_assignments_test PRIVATE include)
+target_compile_features(kiarabot_identity_offline_assignments_test PRIVATE cxx_std_20)
+target_compile_options(kiarabot_identity_offline_assignments_test PRIVATE
+  $<$<CXX_COMPILER_ID:AppleClang,Clang,GNU>:-Wall -Wextra -Wpedantic -UNDEBUG>
+  $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>)
+add_test(NAME p04_identity_offline_assignments
+  COMMAND kiarabot_identity_offline_assignments_test)
+set_tests_properties(p04_identity_offline_assignments PROPERTIES
+  LABELS "p04;unit;security" TIMEOUT 10)
 
 add_library(kiarabot_identity_security_application STATIC
   src/application/target/identity_security_application.cpp)

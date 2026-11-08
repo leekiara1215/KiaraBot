@@ -165,6 +165,64 @@ docker compose --env-file deploy/target.env -f deploy/compose.target.yml --profi
 release 门禁；Panel 端口只发布到宿主回环地址。停止顺序、健康检查与故障恢复见
 `docs/modules/infrastructure.md`；两主机拓扑为可选项且跨主机断网/重连演练延期、未验证。
 
+### C2. 桌面试用版（macOS arm64 原生试用栈，非安装包）
+
+`scripts/desktop/` 把目标六服务栈以**本机原生方式**装起来（不是 reference 轨道，也不是 Docker
+Compose），用于“开发机上可真实使用”的试用：安装引擎 + supervisor + 本机同源 HTTPS 网关 + CLI。
+当前只在 macOS arm64 开发机验证，**没有安装包/签名/Tauri 壳**，不是面向普通用户的产品安装入口。
+模块边界与已验证/未验证清单见 [`docs/modules/launcher.md`](docs/modules/launcher.md) §15。
+
+前置：本机构建产物已就绪（`build/full-locked/bin/`、`build/pg-16.4-install/bin/`、
+`build/openssl-3.5.0-install/bin/`、`kiarabot-pg-initialize`、live 模式 `panel/dist`），按
+[`docs/spec/toolchain.md`](docs/spec/toolchain.md) 准备；脚本不自动安装编译器/依赖。
+
+```bash
+# 1) 安装（幂等、可恢复；默认 <repo>/data/desktop，可用 --data-dir 覆盖，必须绝对路径）
+python3 scripts/desktop/kiarabot.py install
+
+# 2) 启动 PostgreSQL + 五服务 + 本机同源网关（真实 readiness，不按固定 sleep）
+python3 scripts/desktop/kiarabot.py start
+
+# 3) 查看实际 URL/状态后打开面板并登录
+python3 scripts/desktop/kiarabot.py status
+#    URL 以 status 输出 / data/desktop/config/endpoints.json 为准；默认 https://localhost:8443
+#    用户名 administrator，密码在 data/desktop/secrets/admin-password（0600，勿提交/外传）
+#    首次访问若浏览器提示证书不受信任：可执行（可能弹一次系统授权）
+#      security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db data/desktop/secrets/tls/ca.pem
+#    或按浏览器提示临时继续；脚本不会自动导入系统信任。
+
+# 4) 停止（逆序回收本安装子进程，不留常驻）
+python3 scripts/desktop/kiarabot.py stop
+
+# 5) 可选：一键冒烟 install -> start -> 登录 -> 面板/健康/WS -> stop
+python3 scripts/desktop/kiarabot.py smoke
+```
+
+数据目录 `data/desktop/`（`.gitignore` 已忽略；数据根 0700、秘密/状态文件 0600）保存实例 CA/证书、私有 PG、
+秘密、日志与 `install-state.json`；该状态文档沿用 W1 Rust launcher 的 schema v1，可用
+`build/lt-lead/debug/kiarabot-launcher status --json --data-dir "$PWD/data/desktop"` 只读校验。
+
+**NapCat / 真实 QQ（人工步骤，当前未验证）**：
+
+```bash
+# 准备 NapCat 容器与 WebUI（需本机 colima/docker 已启动），打印 WebUI URL 与密码文件
+python3 scripts/desktop/tests/e2e_real_stack.py --napcat-setup
+# 用户打开 http://127.0.0.1:6099/webui/，用 data/napcat-qq/webui-password（0600）登录并扫码
+# 扫码后读取 self_id，并以真实 QQ 号 provision + 启动链路
+python3 scripts/desktop/chain.py napcat --data-dir data/desktop
+python3 scripts/desktop/provision.py provision --platform-account-id <self_id> --data-dir data/desktop
+python3 scripts/desktop/chain.py up --source napcat --data-dir data/desktop
+```
+
+KiaraBot **不代扫码、不保存 QQ 密码**；“WebUI 可访问”不等于“QQ 在线”，真实 QQ 回复尚未验证。
+
+**本批已验证/未实现边界**：已验证 `install`/`start`/`status`/`stop`/`doctor`/`smoke`、同源网关与
+admin 登录、fake OneBot 全链路（adapter → Runtime → external plugin → Action → fake 平台，回复
+`收到：hello-desktop-w3-1`）、`install-state.json` 与 W1 launcher 兼容读取；**未验证**真实 QQ 扫码与
+真实回复；**未实现** Tauri 壳、`.app`/安装包/签名/公证、证书轮换（叶证书 30 天）、备份/升级/卸载、
+Windows/Linux、Host-managed 插件路径；Compose 后端真实安装仍属 L1。详见
+[`docs/plans/desktop-trial-wave2.md`](docs/plans/desktop-trial-wave2.md)。
+
 ### D. 数据、秘密与备份
 
 - 运行数据/密码/token/私有配置只在忽略的 `data/` 或指定 state 目录，禁止提交；
@@ -188,7 +246,7 @@ tests/          跨进程/真实链路端到端测试
 deploy/         Docker Compose/Dockerfile/部署模板
 launcher/       Rust 外层运维/桌面启动器核心（W1 部分实施；不是产品安装入口）
 docs/           架构、模块与工程规范（唯一文档树）
-scripts/        本地运行、质量门禁、部署与运维脚本
+scripts/        本地运行、桌面原生试用、质量门禁、部署与运维脚本
 ```
 
 ## 文档索引

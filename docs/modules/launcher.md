@@ -3,7 +3,9 @@
 > **文档定位与状态**：本文描述 KiaraBot 的外层运维/桌面启动器模块（`launcher/`）的职责、边界、
 > 数据目录、安装状态机、资源校验、单实例锁、CLI 契约、稳定错误码与安全边界。当前状态：
 > **W1 部分实施（2026-11-08，`feat/cross-platform-launcher`）**——只交付启动器核心（Rust workspace）
-> 与本文档；Tauri 桌面壳、安装包、真实 Compose 安装以及 Native 后端均未实现。完整产品目标与
+> 与本文档；Tauri 桌面壳、安装包、真实 Compose 安装以及 Native 后端均未实现。另：本机 macOS arm64
+> 已交付 **W2/W3 桌面原生试用版（`scripts/desktop/`，Python 实现）**，其边界与证据见 §15；真实 QQ
+> 仍未验证。完整产品目标与
 > 阶段划分以[跨平台启动器与可安装应用实施方案](../plans/cross-platform-launcher.md)为唯一设计来源，
 > 可执行任务拆分见[任务拆分文档](../plans/cross-platform-launcher-tasks.md)。本文只登记已冻结的
 > 接口契约与当前实现边界；实现细节以 `launcher/` 代码为准，不得把本文或实施方案中的设计目标
@@ -425,11 +427,158 @@ cargo test --workspace --locked
 - `release-state.json` 的写读流程、备份/恢复 CLI、诊断包导出；
 - launcher 接入统一检查/CI 与发布流水线。
 
-## 15 相关文档
+## 15 桌面原生试用版（scripts/desktop，W2/W3，2026-11-08）
+
+> **状态**：本机 macOS arm64 原生试用栈（W2 安装/编排/网关 + W3 业务闭环）已由 Lead 真实验收；
+> **真实 QQ 未验证**（NapCat 容器就绪、`awaiting_user_login`，需用户扫码，KiaraBot 不代扫）。
+> 本节记录试用版与 W1 Rust launcher 的关系和最终事实；完整技术方案、里程碑与证据见
+> [desktop-trial-wave2.md](../plans/desktop-trial-wave2.md)、运维命令见
+> [scripts/desktop/README.md](../../scripts/desktop/README.md)。
+>
+> 本节只登记事实，不改变 §1–§14 的 W1 契约与未实现清单。**W1 的 Tauri 壳、安装包、真实 Compose
+> 安装与 NativeBackend 仍未实现**；“Native 本机先行”是实施顺序调整（先交付本机原生可用栈），
+> 不改变方案文档 L0–L5 的目标与验收口径。
+
+### 15.1 定位与边界
+
+`scripts/desktop/` 是**外层运维/桌面模块**，不是第七个业务服务，也不进入六服务内部调用链：它用
+Python 标准库 + 既有目标栈构建产物，在本机安装/启动/停止六服务（本批实际为 PostgreSQL + 五个服务；
+Plugin Host 进程未启动）+ 本机同源 HTTPS 网关 + 面板，并通过 Control API/官方离线工具完成业务闭环。
+
+| 维度 | 本机试用版（scripts/desktop） | W1 Rust launcher（launcher/） |
+| --- | --- | --- |
+| 定位 | 可运行的本机原生试用实现（安装/启停/网关/业务闭环） | 外层契约与只读 CLI（诊断/dry-run 计划/安装状态机） |
+| 语言/入口 | Python 3.11（`kiarabot.py`、`provision.py`、`chain.py`、`tests/e2e_real_stack.py`） | Rust workspace（`kiarabot-launcher` CLI，145 测试） |
+| `install-state.json` | 写入 schema v1（`backend=native`、11 步） | 只读兼容校验；不写业务/安装状态以外内容 |
+| 生命周期 | `install`/`start`/`stop`/`status`/`doctor`/`gateway`/`smoke`/`publish-configs` | 只有检查与 dry-run 计划；真实启停未实现 |
+| 退出码 | 沿用 W1：0 成功 / 1 失败 / 2 用法 / 3 需人工处理（blocked/unknown/未实现） | 同左 |
+
+### 15.2 命令
+
+```bash
+# 安装（幂等、可恢复；--retry-blocked 是显式人工重开路径）
+python3 scripts/desktop/kiarabot.py install [--data-dir <绝对路径>]
+# 启停与状态（start 会拉起 PG/五服务/网关并以真实 probe 确认 readiness）
+python3 scripts/desktop/kiarabot.py start|stop|status|doctor|gateway [--data-dir <绝对路径>]
+# 一键真实冒烟：install -> start -> 登录 -> 面板/健康/WS -> stop
+python3 scripts/desktop/kiarabot.py smoke
+# 业务闭环（W3）：账号/安装/实例/精确授权/凭据交付/adapter 绑定
+python3 scripts/desktop/provision.py provision --platform-account-id 10001 --data-dir data/desktop
+python3 scripts/desktop/chain.py up|down|status|e2e|napcat [--data-dir data/desktop]
+# 真栈验收（--fresh 会删除/重建 <repo>/data/desktop，属受控破坏性入口）
+python3 scripts/desktop/tests/e2e_real_stack.py [--fresh|--adapter-only|--napcat-setup]
+```
+
+`--data-dir` 必须是绝对路径（相对路径按 W1 `path_invalid` 语义拒绝）。退出码与错误码沿用 W1 契约；
+`status` 在安装 blocked/unknown 时退出码 3，不盲目重跑。
+
+### 15.3 数据目录
+
+默认 `data/desktop/`（`<repo>/data/desktop`，被 `.gitignore` 忽略；数据根 0700，秘密/私钥/状态
+文件 0600）：
+
+```text
+data/desktop/
+├── install-state.json     # W1 launcher schema v1，backend=native，11 步，0600
+├── desktop-owner.json     # 目录归属 marker；非空且无 marker 时拒绝接管
+├── config/                # endpoints/installation/enrollment/gateway/服务配置（非秘密）
+├── secrets/               # 0700：admin-password、PG 角色密码、identity/model 密钥
+│   └── tls/               # 实例 CA、服务/网关叶证书、PG 服务器证书（私钥 0600）
+├── postgres/              # 私有 PG cluster 与 socket（仅回环）
+├── adapters/              # W3：adapter 实例目录（实例目录 0700）与本地 outbox（非秘密）
+├── chain/                 # W3：fake OneBot/链路状态（非秘密）
+├── logs/                  # supervisor/服务/网关日志（脱敏）
+└── run/                   # processes.json / gateway.json（自有进程登记）
+```
+
+- **与 W1 `DataPaths` 的差异**：试用版把 TLS 材料收敛到 `secrets/tls/`（而非数据根 `tls/`），
+  且不创建 `host/`、`packages/`、`backups/`、`instance.lock`、`release-state.json`；这些已在本节
+  与试用方案中登记为“桌面原生试用版”约定/未实现项，**不改变 W1 契约**；
+- **兼容性已验证**：`build/lt-lead/debug/kiarabot-launcher status --json --data-dir "$PWD/data/desktop"`
+  返回 `installed=true`、`phase=complete`、11/11 步 succeeded、`backend=native`（§15.6 复跑记录）；
+- 安装成功不代表业务可用；业务登录/授权/消息闭环以真实 readiness 与 fake OneBot/真实 QQ 结果为准。
+
+### 15.4 端口与网关 / CA 信任
+
+默认全部绑定 `127.0.0.1`，端口被占用时在 +32 有界窗口回退，最终值以
+`data/desktop/config/endpoints.json` 与 `status` 为准（本机验收实例回退 +2：网关 **8445**、Control
+**18445**、PG **55434** 等；默认值为 8443/18443/55432）：
+
+| 用途 | 默认端口 |
+| --- | --- |
+| 本机同源网关 HTTPS | 8443 |
+| Control HTTPS / probe | 18443 / 56041 |
+| Identity gRPC / probe | 56001 / 56002 |
+| Runtime gRPC / probe / bridge | 56011 / 56012 / 56013 |
+| Scheduler gRPC / probe | 56021 / 56022 |
+| Model gRPC / probe | 56031 / 56032 |
+| 私有 PostgreSQL | 55432 |
+| NapCat WebUI / OneBot WS（容器，仅回环） | 6099 / 3001 |
+
+- 浏览器只访问一个源 `https://localhost:<gateway>`：`/` 托管 `panel/dist`，`/api/*`、`/health/*`
+  反代 Control HTTPS，`/ws/*` 逐字节隧道并保留浏览器 `Origin`（Control `websocket_origins` 精确
+  匹配该 HTTPS origin）；网关只做静态托管与代理，不缓存权限、不写业务数据；
+- 实例 CA：`data/desktop/secrets/tls/ca.pem`，`CN=KiaraBot Desktop Instance CA`（10 年）；服务/网关
+  叶证书试用期 30 天（**轮换未实现**）；PG 使用独立自签服务器证书。Lead 验收时为方便浏览器访问，
+  验收时曾把当时实例的 CA **手动导入本机 login keychain**（人工步骤，可按需移除）；脚本不自动导入系统信任，也不使用
+  `verify_none`/忽略证书错误绕过验证；
+- 默认不暴露公网、不支持远程/多用户；本机单用户试用。
+
+### 15.5 插件、Host 与 NapCat 人工步骤
+
+- **外部插件 vs Host 托管**：本批 Plugin Host 进程未启动；插件实例为 `externally_managed`，
+  由 `chain.py` 以部署运维身份启动真实 SDK Runner 并连接真实 PluginBridge。Host-managed 插件路径
+  依赖的 Runtime→Host 部署映射缺口（G5）未补，属后续任务；Host 证书/`host_id`/Runtime allowlist
+  材料已预生成但不启用 Host；
+- **NapCat**：独立可选组件，不进入 KiaraBot 源码/默认安装包。本机人工步骤：
+  1. `python3 scripts/desktop/tests/e2e_real_stack.py --napcat-setup`（准备容器并打印 WebUI URL；
+     若本机 colima/docker 未运行需先启动）；
+  2. 打开 WebUI `http://127.0.0.1:6099/webui/`，密码在 `data/napcat-qq/webui-password`（0600），
+     用手机 QQ **扫码/设备验证**（用户完成，KiaraBot 不代扫、不保存 QQ 密码）；
+  3. `python3 scripts/desktop/chain.py napcat --data-dir data/desktop` 读取真实 `self_id`（状态
+     `awaiting_user_login` 表示仍需扫码）；
+  4. `python3 scripts/desktop/provision.py provision --platform-account-id <self_id> --data-dir data/desktop`；
+  5. `python3 scripts/desktop/chain.py up --source napcat --data-dir data/desktop`；
+  6. 用户指定测试会话后只观测收发，不自动外发消息。
+  **真实 QQ 尚未扫码/未验证**；“WebUI HTTP 200”不等于 QQ 在线或可用。
+
+### 15.6 已验证 / 未验证 / 未实现
+
+**已验证（Lead 验收 2026-11-08，本机 macOS arm64；耗时/rc 来源见试用方案 §7.3）**：
+
+- `e2e_real_stack.py --fresh` rc=0（约 53.4s）；同数据目录幂等复跑 rc=0（约 44.6s）；`--adapter-only`、
+  `--napcat-setup` rc=0；
+- fake OneBot 闭环：真实 adapter → 真实 Runtime AdapterBridge → 真实 `plugins/local-reply` 插件
+  （SDK Runner / 真实 PluginBridge）→ Action → fake 平台收到 `收到：hello-desktop-w3-1`，`replies=1`；
+- W3 C++ targeted CTest 通过（Lead 记录）：control `p12_control_owner_gateway`/
+  `p12_bootstrap_delivery_e2e`/`p12_secret_delivery`/`p04_control_auth_https`；runtime
+  `p05_postgres_bootstrap_delivery`/`p05_runtime_bootstrap_delivery`/`p12_bootstrap_delivery_e2e`；
+  identity `p04_identity_offline_assignments`/`p04_identity_bootstrap_offline_assignments` 等；
+- 文档收口时本地复跑：`.venv/bin/python -m pytest scripts/desktop/tests -q` → **148 passed, 4 skipped**
+  （11.78s）；launcher 兼容读取 rc=0（见 §15.3）。
+
+**未验证**：真实 QQ 扫码与真实消息回复（需用户人工扫码；只观测不外发）；Windows/Linux 平台。
+
+**未实现（不得当作可用）**：Tauri 壳/托盘/系统信任自动化、`.app`/安装包/签名/公证、证书轮换
+（30 天叶证书到期需重装/重生成）、备份/恢复/升级/卸载、Host-managed 插件路径（G5）、Windows/Linux、
+target 契约状态翻转（`adapter-bindings`/`plugin-state`/`instance bootstrap delivery` 仍
+`not_implemented`）、CI 接入；Compose 后端真实安装仍属 L1。
+
+### 15.7 与 W1 实施顺序的关系
+
+方案文档先 Compose 过渡版、后 Native 正式版；本批为尽快获得本机可用闭环，选择 **Native 本机先行**
+（仅 macOS arm64），Compose 真实安装仍按 L1 推进。这是实施顺序调整，不改变 L0–L5 目标、平台矩阵与
+验收口径；W1 的 Rust launcher 契约（数据目录/状态机/错误码/CLI）仍是唯一已冻结契约来源，试用版
+只作为其“Native 本机试用”实现，不新增第二套安装状态语义。
+
+## 16 相关文档
 
 - [跨平台启动器与可安装应用实施方案](../plans/cross-platform-launcher.md)：产品目标、L0–L5 阶段、
   目录/数据隔离、安装流程、NapCat 接入与验收边界；
 - [任务拆分文档](../plans/cross-platform-launcher-tasks.md)：L0–L5 任务目录与 W1 冻结任务说明；
+- [桌面原生试用版方案](../plans/desktop-trial-wave2.md)：W2/W3 里程碑、验收矩阵与证据；
+- [桌面业务链路缺口报告](../plans/desktop-messaging-gaps.md)：Control API/契约缺口与最小补齐任务；
+- [scripts/desktop/README.md](../../scripts/desktop/README.md)：试用版运维命令、端口与 NapCat 步骤；
 - [架构总览](../architecture.md)：外层运维/启动器在整体架构中的位置（§2/§3）；
 - [工具链规范](../spec/toolchain.md)：Rust stable 通道与当前实际版本记录、launcher 检查命令；
 - [任务与文档同步流程](../spec/task-workflow.md)：文档影响判断与交付要求；

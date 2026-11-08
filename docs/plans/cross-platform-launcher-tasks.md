@@ -1,4 +1,4 @@
-# 跨平台启动器任务拆分（L0–L5 与 W1 冻结任务）
+# 跨平台启动器任务拆分（L0–L5、W1 冻结任务与 W2/W3 实施记录）
 
 > **文档定位**：本文是 [`cross-platform-launcher.md`](cross-platform-launcher.md) 的可执行任务拆分。
 > 设计文档是**唯一设计来源**（决策、边界、错误语义、平台范围与验收目标），本文只回答“拆成哪些
@@ -12,6 +12,9 @@
 > `cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全部通过
 > （共 145 项测试），`scripts/quality/check-launcher.sh` PASS，CLI E2E 已验证 0/1/2/3 退出码与
 > 零副作用 dry-run。§9 状态为实施后回填事实；本文仍不代表 L0–L5 已实施。
+> **W2/W3 本机试用版（2026-11-08）**：Native 先行试用栈与 fake OneBot 真栈闭环已交付并验收，
+> 记录见 §14；L1/L2/L3 仅部分任务标“部分实现（W2/W3 trial）”，L0/L4/L5 保持待开始，均不构成
+> 整体验收。
 > **写入范围**：本文件是本次唯一写入的仓库文件；§9 的 W1 状态已按 2026-11-08 集成验收事实回填，
 > L0–L5 仍为待开始；其他实现任务按各自冻结范围执行。
 
@@ -23,10 +26,11 @@
   x64、macOS 13+ 双架构、Linux x86_64 起步）、产品边界、TLS/同源方案、NapCat 接入顺序、
   证书/更新/备份/卸载语义，均以设计文档为准，本文不复述也不改写。
 - **本文职责**：把设计文档 §4–§9 与 §10 拆成可执行任务（L0–L5，共 47 条），并把本分支实际执行
-  的 W1（12 条）冻结到“允许修改的文件 + 验收命令 + 文档同步”级别。
-- **不构成承诺**：设计文档中的支持范围、工期、平台能力都是产品目标；本文的 L 任务状态全部是
-  “待开始”，W1 状态见 §9.0。任务完成只能以对应验收证据（命令输出/测试记录）为准，不能以本文
-  存在或代码骨架存在推导为“已实现”。
+  的 W1（12 条）冻结到“允许修改的文件 + 验收命令 + 文档同步”级别；W1/W2/W3 实施后回填状态与
+  证据（§9、§14）。
+- **不构成承诺**：设计文档中的支持范围、工期、平台能力都是产品目标；L0/L4/L5 仍为“待开始”，
+  L1/L2/L3 部分任务为“部分实现（W2/W3 trial）”（§14.6），W1 状态见 §9.0。任务完成只能以对应
+  验收证据（命令输出/测试记录）为准，不能以本文存在或代码骨架存在推导为“已实现”。
 - **遵守的规范**：[`AGENTS.md`](../../AGENTS.md)、[`docs/spec/task-workflow.md`](../spec/task-workflow.md)
   第 1 节任务模板与第 4–5 节文档同步规则、[`docs/spec/toolchain.md`](../spec/toolchain.md)、
   [`docs/spec/ci-gates.md`](../spec/ci-gates.md)。
@@ -55,6 +59,7 @@
 | --- | --- |
 | 已完成 | 验收命令已真实运行通过，并有可复现输出记录 |
 | 进行中 | 已有部分产物落盘，但验收命令尚未全部通过或未集成 |
+| 部分实现（W2/W3 trial） | 该任务的**本机 macOS arm64 子集**已在本轮真实运行验证；Compose/打包/真实 QQ/三平台等整体验收未通过，不得据此说任务完成 |
 | 待开始 | 尚未产生实现产物；或只有接口占位 |
 | 未实现/未验收 | 明确不在当前批次范围（见 §12） |
 
@@ -96,6 +101,9 @@ launcher 入口（W1 已实测通过）`cd launcher && cargo fmt --check` /
 | L5 | 8 | §9、§8C、§11 | 签名包离线/在线安装、轮换、保数据卸载重装、升级中断恢复 |
 | **合计** | **47** | 设计 §4–§9、§10、§11 | 每层结论必须来自命令输出/测试记录，不能来自静态页面 |
 
+> W2/W3 本机 Native 试用版覆盖了 L1/L2/L3 的部分子集（§14），因此 §2.2 中相关任务标
+> “部分实现（W2/W3 trial）”；这不改变各层阶段验收结论，也不改变 L0/L4/L5 的未开始状态。
+
 ### 2.2 总表（47 条）
 
 | ID | 目标（一句话） | 主要写路径 | 依赖 | 验收入口 | 状态 |
@@ -106,29 +114,29 @@ launcher 入口（W1 已实测通过）`cd launcher && cargo fmt --check` /
 | L0-04 | Tauri 同源页面真实登录 + REST/WSS 真链路 PoC | `launcher/desktop/`†、`tests/launcher/`† | L0-02、L0-03 | `p12j_panel_live`、`p14_native_single_host` 基线 | 待开始 |
 | L0-05 | 三平台平台矩阵、WebView/依赖差距清单与支持级别冻结 | `launcher/core/src/platform.rs`、`deploy/desktop/platform-matrix.md`† | W1-03 | `cargo test -p kiarabot-launcher-core platform`（W1 已通过）+ 清单评审 | 待开始 |
 | L0-06 | macOS 签名/嵌套可执行/Python+PG 资源装载样机与壳选型决策门 | `launcher/desktop/`†、`deploy/desktop/`† | L0-04、L0-05 | `codesign --verify --deep --strict`（需签名身份） | 待开始 |
-| L1-01 | 安装状态机扩展到每步 intent/结果与崩溃恢复（UNKNOWN 阻塞） | `launcher/core/src/state.rs`、`launcher/core/tests/`† | W1-04 | cargo 测试（W1 状态机已通过；L1 恢复扩展待实现） | 待开始 |
+| L1-01 | 安装状态机扩展到每步 intent/结果与崩溃恢复（UNKNOWN 阻塞） | `launcher/core/src/state.rs`、`launcher/core/tests/`† | W1-04 | cargo 测试（W1 状态机已通过；L1 恢复扩展待实现） | 部分实现（W2/W3 trial） |
 | L1-02 | 发布资源下载/staging 完整流程（续传、签名、清理、磁盘诊断） | `launcher/core/src/manifest.rs`、`launcher/backend/src/resources.rs`†、`deploy/desktop/`† | W1-05、L0-05 | cargo 测试 + 本地假 HTTP 服务（待实现） | 待开始 |
-| L1-03 | Compose 环境检查、context/project/卷 label 保存与引擎缺失向导 | `launcher/backend/src/compose.rs`（W1-07 已创建）、`deploy/docker/*.Dockerfile`、`deploy/compose.target.yml`（只读参考） | W1-07 | fake `CommandRunner` 测试（待实现） | 待开始 |
+| L1-03 | Compose 环境检查、context/project/卷 label 保存与引擎缺失向导 | `launcher/backend/src/compose.rs`（W1-07 已创建）、`deploy/docker/*.Dockerfile`、`deploy/compose.target.yml`（只读参考） | W1-07 | fake `CommandRunner` 测试（待实现） | 部分实现（W2/W3 trial） |
 | L1-04 | 安装计划生成：四库逐库、角色分离、身份 bootstrap、分阶段启动 | `launcher/backend/src/plan.rs`（W1-07 已创建）、`launcher/cli/` | W1-07 | `install --dry-run --json`（待实现） | 待开始 |
-| L1-05 | 生成实例 CA/叶证书/服务证书/PG TLS 与秘密材料存储 | `launcher/backend/src/certs.rs`†、`deploy/desktop/`† | L1-01、L0-03 | 证书 SAN/权限/卸载清理验收（待实现） | 待开始 |
-| L1-06 | 创建私有 PG cluster 与四库/migration-runtime 角色（逐库记录） | `launcher/backend/src/postgres.rs`†、`scripts/deploy/target-initialize.sh`（复用参考） | L1-05 | `p03_service_database`、`p04_identity_application` | 待开始 |
-| L1-07 | 调用离线 Identity bootstrap，建立首个管理员/平台 peer/精确 assignment | `launcher/backend/src/bootstrap.rs`†、`scripts/deploy/target_host_credential.py`（复用参考） | L1-06 | `p12_bootstrap_delivery_e2e` | 待开始 |
-| L1-08 | 本机网关与 Control Origin/浏览器侧 TLS（Compose 版） | `deploy/docker/panel-nginx.conf.template`、`deploy/docker/panel.Dockerfile`、`deploy/compose.core.yml` | L0-02、L1-04 | `npm --prefix panel run build` + 同源验收 | 待开始 |
-| L1-09 | Compose supervisor 启停：readiness、120s 预算、重启上限、停机排空 | `launcher/backend/src/supervisor.rs`†、`launcher/cli/` | L1-03、L1-04 | fake runner 测试 + `docker compose ps` | 待开始 |
+| L1-05 | 生成实例 CA/叶证书/服务证书/PG TLS 与秘密材料存储 | `launcher/backend/src/certs.rs`†、`deploy/desktop/`† | L1-01、L0-03 | 证书 SAN/权限/卸载清理验收（待实现） | 部分实现（W2/W3 trial） |
+| L1-06 | 创建私有 PG cluster 与四库/migration-runtime 角色（逐库记录） | `launcher/backend/src/postgres.rs`†、`scripts/deploy/target-initialize.sh`（复用参考） | L1-05 | `p03_service_database`、`p04_identity_application` | 部分实现（W2/W3 trial） |
+| L1-07 | 调用离线 Identity bootstrap，建立首个管理员/平台 peer/精确 assignment | `launcher/backend/src/bootstrap.rs`†、`scripts/deploy/target_host_credential.py`（复用参考） | L1-06 | `p12_bootstrap_delivery_e2e` | 部分实现（W2/W3 trial） |
+| L1-08 | 本机网关与 Control Origin/浏览器侧 TLS（Compose 版） | `deploy/docker/panel-nginx.conf.template`、`deploy/docker/panel.Dockerfile`、`deploy/compose.core.yml` | L0-02、L1-04 | `npm --prefix panel run build` + 同源验收 | 部分实现（W2/W3 trial） |
+| L1-09 | Compose supervisor 启停：readiness、120s 预算、重启上限、停机排空 | `launcher/backend/src/supervisor.rs`†、`launcher/cli/` | L1-03、L1-04 | fake runner 测试 + `docker compose ps` | 部分实现（W2/W3 trial） |
 | L1-10 | L1 故障与恢复验收（断电、二次双击、中文/空格、端口、权限、无引擎） | `tests/launcher/`†、`deploy/desktop/`† | L1-01…L1-09 | `tests/launcher/`（待实现） | 待开始 |
 | L2-01 | 连接已有 NapCat 的带认证只读诊断（`get_login_info/get_status`） | `launcher/backend/src/napcat.rs`†、`tests/launcher/`† | W1-07、L1-09 | fake OneBot WS（参考 `p07_adapter_e2e`） | 待开始 |
 | L2-02 | 引导安装/检测登记所选 NapCat（不捆绑、不改用户 QQ） | `launcher/backend/src/napcat_install.rs`†、`launcher/desktop/`† | L2-01 | 三平台手工验收记录 | 待开始 |
-| L2-03 | 创建平台 `qq` Account 与精确资源授权（含必要 Control 接线） | `control/api/`、`api/openapi.yaml`（仅新增端点时）、`panel/src/api/` | L2-02 | `check-openapi.sh` + owner 测试 | 待开始 |
-| L2-04 | 固定 `bootstrap_recipient_id` 登记与 `PUT /adapter-bindings/{accountId}` | `control/api/`、`deploy/control/secret-recipients.example.json`（模板参考）、`launcher/backend/` | L2-03 | `p12_bootstrap_delivery_e2e` | 待开始 |
-| L2-05 | 凭据交付状态展示与 PENDING/UNKNOWN/reissue 恢复 | `launcher/backend/`、`panel/src/views/`、`control/api/` | L2-04 | `p12_bootstrap_delivery_e2e` + 状态回归 | 待开始 |
-| L2-06 | Adapter supervisor 启动注入（环境变量、Token 文件、容器网络） | `launcher/backend/`、`adapters/nonebot/src/kiarabot_adapter_nonebot/__main__.py` | L2-05 | `adapters/nonebot/.../pytest`、`p07_adapter_e2e` | 待开始 |
-| L2-07 | 分层 readiness 与诊断展示（NapCat/WebUI/QQ/OneBot/Bridge） | `launcher/backend/`、`launcher/cli/`、`panel/src/` | L2-06 | `p08_host_bridge_e2e`、`status --json` | 待开始 |
+| L2-03 | 创建平台 `qq` Account 与精确资源授权（含必要 Control 接线） | `control/api/`、`api/openapi.yaml`（仅新增端点时）、`panel/src/api/` | L2-02 | `check-openapi.sh` + owner 测试 | 部分实现（W2/W3 trial） |
+| L2-04 | 固定 `bootstrap_recipient_id` 登记与 `PUT /adapter-bindings/{accountId}` | `control/api/`、`deploy/control/secret-recipients.example.json`（模板参考）、`launcher/backend/` | L2-03 | `p12_bootstrap_delivery_e2e` | 部分实现（W2/W3 trial） |
+| L2-05 | 凭据交付状态展示与 PENDING/UNKNOWN/reissue 恢复 | `launcher/backend/`、`panel/src/views/`、`control/api/` | L2-04 | `p12_bootstrap_delivery_e2e` + 状态回归 | 部分实现（W2/W3 trial） |
+| L2-06 | Adapter supervisor 启动注入（环境变量、Token 文件、容器网络） | `launcher/backend/`、`adapters/nonebot/src/kiarabot_adapter_nonebot/__main__.py` | L2-05 | `adapters/nonebot/.../pytest`、`p07_adapter_e2e` | 部分实现（W2/W3 trial） |
+| L2-07 | 分层 readiness 与诊断展示（NapCat/WebUI/QQ/OneBot/Bridge） | `launcher/backend/`、`launcher/cli/`、`panel/src/` | L2-06 | `p08_host_bridge_e2e`、`status --json` | 部分实现（W2/W3 trial） |
 | L2-08 | 面板向导：账号/绑定/交付/授权/目录/插件/健康（去掉手填 scope） | `panel/src/App.tsx`、`panel/src/main.tsx`、`panel/src/views/p12-live.tsx`、`panel/src/api/`、`panel/src/stream/` | L2-03…L2-07 | `npm --prefix panel run check:contracts` 等 | 待开始 |
-| L2-09 | 插件启用 + 指定会话试运行 + 换号/失效 Token/断线/丢 ACK 验收 | `tests/launcher/`†、`adapters/nonebot/tests/` | L2-08 | fake OneBot → 真实 QQ（专用账号） | 待开始 |
+| L2-09 | 插件启用 + 指定会话试运行 + 换号/失效 Token/断线/丢 ACK 验收 | `tests/launcher/`†、`adapters/nonebot/tests/` | L2-08 | fake OneBot → 真实 QQ（专用账号） | 部分实现（W2/W3 trial） |
 | L3-01 | CMake release/platform 预设、平台源选择、生产 `install()` 与运行库收集 | `CMakePresets.json`、`CMakeLists.txt`、`cmake/` | L1-02 | `cmake --preset full-locked` 基线不回归 | 待开始 |
 | L3-02 | 补齐 macOS/Linux/Windows 运行时归档锁与来源（PG server/OpenSSL/wheels/时区/CA） | `dependencies/architecture/`、`scripts/quality/check-dependency-lock.py`（扩展） | L3-01 | `python3 scripts/quality/check-dependency-lock.py` | 待开始 |
-| L3-03 | 可重定位 Python 运行时/插件包（CI 锁构建，不复制开发 `.venv`） | `adapters/nonebot/pyproject.toml`、`uv.lock`、`sdk/python/`、`deploy/desktop/`† | L3-02 | `pytest adapters/nonebot/tests` + 打包脚本（待实现） | 待开始 |
-| L3-04 | NativeBackend 生命周期（检查/准备/初始化/启停/备份/升级） | `launcher/backend/src/native.rs`† | L3-01、L1-09 | cargo 测试 + L3-07 | 待开始 |
+| L3-03 | 可重定位 Python 运行时/插件包（CI 锁构建，不复制开发 `.venv`） | `adapters/nonebot/pyproject.toml`、`uv.lock`、`sdk/python/`、`deploy/desktop/`† | L3-02 | `pytest adapters/nonebot/tests` + 打包脚本（待实现） | 部分实现（W2/W3 trial） |
+| L3-04 | NativeBackend 生命周期（检查/准备/初始化/启停/备份/升级） | `launcher/backend/src/native.rs`† | L3-01、L1-09 | cargo 测试 + L3-07 | 部分实现（W2/W3 trial） |
 | L3-05 | 私有 PG 打包与生命周期（initdb/pg_ctl/pg_dump/pg_restore） | `dependencies/architecture/`、`deploy/desktop/`†、`launcher/backend/src/postgres.rs`† | L3-02、L1-06 | PG 工具版本/备份恢复（待实现） | 待开始 |
 | L3-06 | 原生版本机网关与静态面板（TLS 语义与 Compose 版一致） | `launcher/backend/`、`panel/`、`deploy/desktop/`† | L0-02、L3-04 | `npm --prefix panel run build` + L3-07 | 待开始 |
 | L3-07 | macOS/Linux 原生安装验收（隐藏 PATH、睡眠恢复、24h 证书、签名） | `tests/launcher/`†、`deploy/desktop/`† | L3-03…L3-06 | `tests/launcher/`（待实现）、`p14_native_single_host` 参考 | 待开始 |
@@ -148,8 +156,9 @@ launcher 入口（W1 已实测通过）`cd launcher && cargo fmt --check` /
 | L5-07 | 脱敏诊断包（版本/阶段/错误；不含 Token、CA 私钥、密钥、正文） | `launcher/cli/`、`launcher/core/`、`tests/` | L5-06 | 泄露扫描测试（待实现） | 待开始 |
 | L5-08 | Release CI：OS/arch runner、签名先于整包、SBOM/来源/测试证据、干净机器验收 | `.github/workflows/`、`deploy/desktop/`†、`scripts/ci/` | L5-01…L5-07 | `scripts/ci/check-workflows.sh`、新 workflow（待实现） | 待开始 |
 
-> L 层全部为“待开始”：本分支只执行 W1；L 任务需要独立分支、独立冻结与独立验收。W1 与 L 层
-> 的对应关系是“W1 冻结基础构件，L 层在各自分支上补齐真实外部效果”。
+> L0/L4/L5 全部为“待开始”；L1/L2/L3 中带“部分实现（W2/W3 trial）”的任务只在本机 macOS arm64
+> 试用栈内验证了子集（§14.6），**整体验收仍未通过**。W1 与 L 层的关系是“W1 冻结基础构件，L 层
+> 在后续分支上补齐真实外部效果”。
 
 ## 3. L0：产品 PoC 与兼容基线（6 条）
 
@@ -628,7 +637,21 @@ launcher 入口（W1 已实测通过）`cd launcher && cargo fmt --check` /
 | W1-12 | 文档同步 | 已完成 | `docs/modules/launcher.md` 新建 + README/architecture/toolchain/设计状态行同步；75 个本地链接 0 断链 |
 
 > 本表是 2026-11-08 Lead 集成验收后的回填事实（macOS arm64 本机，分支工作树，无 commit）；
-> W1 全部完成，L0–L5 仍为待开始。最终门禁与 E2E 证据见 §13。
+> W1 全部完成；L0/L4/L5 仍为待开始，L1/L2/L3 部分任务为“部分实现（W2/W3 trial）”。最终门禁与
+> E2E 证据见 §13，W2/W3 记录见 §14。
+
+### 9.0.1 W2/W3 增补（详见 §14）
+
+W1 之后的本轮 wave（W2/W3，2026-11-08）已把交付推进到“本机 macOS arm64 Native 试用版”：
+
+- W2-01（安装引擎 + 私有 PG + 五服务 + 同源网关 + CLI）、W2-02（NapCat/QQ 业务闭环组件 + 缺口
+  报告）、W2-03（技术方案）、W2-04（Lead 集成验收）——已完成；
+- W3-01（G1 离线 assignment 工具 + G2 首绑修复）、W3-02（全链路 provision/chain + fake OneBot
+  真栈闭环）、W3-03（plugin create-with-recipient report）、W3-04（Runtime report 授权回退）、
+  W3-05（文档收口）、W3-06（本文回填）、W3-07（e2e/provision 孤儿进程清理）——已完成。
+  W2/W3 合计 11 条（W2-01…04 + W3-01…07）**全部完成**。
+
+真实证据、缺口与 L1/L2/L3 子集映射见 §14；W1 状态不因此改变。
 
 ### W1-01 执行边界与分支重命名（Lead，已完成）
 
@@ -979,10 +1002,13 @@ launcher 入口（W1 已实测通过）`cd launcher && cargo fmt --check` /
 2. L0–L5 状态（§2.2）在对应任务开工时由 owner 改为“进行中”，验收通过后改为“已完成”；任务状态变更不修改设计文档结论。
 3. 若实现与设计冲突：先以设计文档与公共契约为准，在同一变更中修正文档/实现，并在交付说明中报告差异；不得用代码注释掩盖不一致。
 4. 本文与设计文档冲突时：设计文档是唯一设计来源，本文按设计更新；本文的任务拆分错误按“改任务卡 + 报告 Lead”处理。
+5. “部分实现（W2/W3 trial）”不是“已完成”：只有该 L 任务的全部验收项（含 Compose/打包/真实 QQ/
+   三平台/故障矩阵等）通过后才能改为“已完成”；W2/W3 证据只作为子集证据，整体验收结论以 §2.2
+   与设计 §10 为准（记录见 §14）。
 
 ## 13. 本文自检记录
 
-本节记录任务拆分文档的自检，以及 W1 实施后的最终验收证据（2026-11-08）。
+本节记录任务拆分文档的自检，以及 W1 与 W2/W3 实施后的最终验收证据（2026-11-08）。
 
 ### 13.1 文档自检（文档负责人）
 
@@ -992,8 +1018,9 @@ git diff --no-index --check /dev/null docs/plans/cross-platform-launcher-tasks.m
 python3 内联检查（标准库：相对链接 / 代码围栏 / 任务编号）
 ```
 
-- 结果：`git diff --check` 通过；新文件无空白错误；相对 Markdown 链接全部存在、代码围栏成对、
-  L0–L5 总表 47 条 = 明细 47 条、W1 明细 12 条、无重复 ID。
+- 结果：`git diff --check` 通过；相对 Markdown 链接全部存在（本次回填后复跑：**69 个相对链接
+  0 断链**）、代码围栏成对、L0–L5 总表 47 条 = 明细 47 条、W1 明细 12 条、W2/W3 任务 11 条、
+  无重复 ID。
 - 相关文档同步检查：`docs/modules/launcher.md`、`README.md`、`docs/architecture.md`、
   `docs/spec/toolchain.md`、`docs/plans/cross-platform-launcher.md` 共 5 个文档、**75 个本地链接
   0 断链**；`git diff --check` OK。
@@ -1027,3 +1054,177 @@ cargo test --workspace
 - 原“本机无 cargo 的风险”已由 Lead 的验收环境消除；复跑 Rust 命令仍需具备 rustup 的环境。
 - 本文引用的路径均已核实；标注 `†` 的路径是任务拆分时的建议新增，W1-10/11/12 已部分落地（以工作区为准），
   其余 `tests/launcher/` 等仍待 L 层创建。
+
+### 13.4 W2/W3 真实门禁与端到端证据（Lead 验收，2026-11-08）
+
+- **桌面单测（最新）**：`scripts/desktop/tests` **148 passed / 4 skipped**（Lead 最新实跑；此前
+  快照 75 passed / 6 skipped 保留，以最新为准；更早 W2 缺口报告 §11.1 的 52 项为早期口径）。
+- **C++ targeted ctest**（W3-01 修复证据，均为真实注册名）：`p04_identity_offline_assignments`、
+  `p04_identity_bootstrap_offline_assignments`、`p12_control_owner_gateway`、`p12_secret_delivery`、
+  `p12_bootstrap_delivery_e2e`。
+- **真栈闭环**：`python3 scripts/desktop/tests/e2e_real_stack.py --fresh` 退出码 0（≈53s）；
+  同数据目录幂等复跑退出码 0（≈45s）；`--adapter-only` 退出码 0。
+- **Lead 独立复跑**：幂等 e2e 也 exit 0（`reply_text=收到：hello-desktop-w3-1`、plugin credential
+  `state=BOOTSTRAP_DELIVERY_DELIVERED`、adapter readiness `READY`、资源 `reused=true`）。
+- **业务证据**：fake OneBot 收到 `send_group_msg` 文本“收到：hello-desktop-w3-1”，replies=1；
+  网关默认 `https://localhost:8443`（默认端口 8443/18443；本机某次因残留进程自动回退 +2 到
+  8445/18445/55434，已清理，实际端口以 `data/desktop/config/endpoints.json` 为准）；实例 CA 已
+  导入本机 login keychain；admin 密码文件为 `data/desktop/secrets/admin-password`（0600）。
+- **NapCat**：容器运行、WebUI `http://127.0.0.1:6099/webui/`、状态 `awaiting_user_login`（待用户
+  扫码，脚本不代扫）；**真实 QQ 未验证**。
+- **未运行/未验收**：真实 QQ 消息闭环、三平台、安装包/签名/公证、证书轮换、升级/备份/卸载、
+  真实 Compose 安装启停；这些仍归 L0/L1/L2/L3/L4/L5（§14.6）。
+- **Lead 最终复跑**：幂等 e2e rc=0、desktop pytest 148 passed / 4 skipped、全量 `cmake --build`
+  通过。
+
+## 14. W2/W3 本机试用版实施记录（2026-11-08）
+
+> **本章定位**：W2/W3 是 W1 之后本轮新增的 wave 编号（2026-11-08），**不是**原任务文档
+> L0–L5 编号的替代，也不改变 W1 记录。本章如实回填 W2/W3 的实施状态、真实证据、剩余缺口，以及
+> 它们对 L1/L2/L3 的**子集覆盖**；W2/W3 的 trial 结论只在本机 macOS arm64 开发环境成立。
+>
+> **与设计/任务的关系**：设计来源仍是 [`cross-platform-launcher.md`](cross-platform-launcher.md)；
+> Native 先行的顺序理由与 M1–M5 里程碑见 [`desktop-trial-wave2.md`](desktop-trial-wave2.md) §3、§4；
+> 业务能力缺口与逐项核对见 [`desktop-messaging-gaps.md`](desktop-messaging-gaps.md)。
+> 为不改动既有章节编号，本章作为实施记录附录放在文末；§9.0.1 与 §13.4 交叉引用本章。
+>
+> **不构成整体验收**：L1/L2/L3 中只有部分子集被 W2/W3 trial 覆盖（§14.5），**没有任何 L 任务
+> 因本章改为“已完成”**；L0/L4/L5 全部保持“待开始”。真实 QQ 未验证、无安装包/签名、无三平台、
+> 无 Compose 真实安装、无证书轮换/升级/备份/卸载。
+
+### 14.1 W2/W3 任务表
+
+| ID | 目标 | 状态 | 证据（2026-11-08） | 剩余缺口 / 归属 |
+| --- | --- | --- | --- | --- |
+| W2-01 | Native 目标栈第一层：`scripts/desktop/` 安装引擎（目录/证书/私有 PG/四库/离线身份 bootstrap/五服务配置）、最小 supervisor、同源 HTTPS 网关、CLI（`install`/`start`/`stop`/`status`/`doctor`/`gateway`/`smoke`/`publish-configs`） | 已完成 | [`scripts/desktop/README.md`](../../scripts/desktop/README.md)；默认 `https://localhost:8443`（默认 8443/18443，实际以 `config/endpoints.json` 为准）面板可登录；admin 密码 `data/desktop/secrets/admin-password`（0600）；`kiarabot.py smoke` 通过 | 不含 Host 进程、Tauri 壳、安装包；Compose 后端未验证（L1） |
+| W2-02 | NapCat/QQ 业务闭环调研与组件：`scripts/desktop/{messaging,adapter,plugin,host,napcat}.py` + 缺口报告 | 已完成 | [`desktop-messaging-gaps.md`](desktop-messaging-gaps.md) §11（fake OneBot 闭环 exit 0、逐项真实联调记录）；定位 G1/G2/G3/G5/G6 等 | 业务闭环依赖 W3 修复；真实 QQ 未验证（L2-09） |
+| W2-03 | 技术方案与实施记录：`docs/plans/desktop-trial-wave2.md` | 已完成 | 文档已落盘，含 §1 事实、§3 Native 先行理由、§4 里程碑、§5 事实 | 最终文档收口由 W3-05 文档任务覆盖 |
+| W2-04 | Lead 集成、真实验收与修复 | 已完成 | 本章 §14.3、§13.4 的证据；W3 缺口修复详情见 §14.4 | 真实 QQ 扫码验证待用户 |
+| W3-01 | G1 离线精确身份授权工具（`kiarabot-identity-bootstrap --assignments FILE`）+ G2 Control 首绑 `expected_version` 语义修复 | 已完成 | [`core/app/identity_bootstrap_main.cpp`](../../core/app/identity_bootstrap_main.cpp)（assignments 模式）；`control/api/src/target/owner_gateway/accounts.cpp` 首绑转发、Runtime 做 CAS 决策；C++ targeted ctest 见 §13.4 | 在线子资源授权 API 仍缺（G1 在线路径）；target 契约状态翻转未做 |
+| W3-02 | 全链路 provision/chain + fake OneBot 真栈闭环：[`provision.py`](../../scripts/desktop/provision.py)、[`chain.py`](../../scripts/desktop/chain.py)、[`e2e_real_stack.py`](../../scripts/desktop/tests/e2e_real_stack.py) | 已完成 | `e2e_real_stack.py --fresh` rc=0（≈53s）；幂等复跑 rc=0（≈45s）；`--adapter-only` rc=0；Lead 独立复跑幂等 e2e 也 exit 0（reply_text=收到：hello-desktop-w3-1、plugin credential `state=BOOTSTRAP_DELIVERY_DELIVERED`、adapter readiness `READY`、资源 `reused=true`）；desktop 单测最新 148 passed / 4 skipped（此前 75/6 快照保留，见 §13.4） | 真实 QQ；G5/G6/G8 未修；试运行/换号/失效 Token 矩阵未验（L2-09）；e2e 孤儿进程清理见 W3-07 |
+| W3-03 | Control plugin create-with-recipient 的 report 复用创建命令委托 | 已完成 | `control/api/src/target/owner_gateway/bootstrap.cpp` 移除 report 重新委托；e2e 中 plugin bootstrap delivery `state=BOOTSTRAP_DELIVERY_DELIVERED`、receipt/GET 复核一致 | 无（plugin delivery 已闭环） |
+| W3-04 | Runtime plugin report instance 授权失败时按 `CreateInstance` 方法策略回退安装级授权 | 已完成 | `core/src/application/target/runtime_resources/bootstrap.cpp`；首次 authorize 失败按创建命令方法策略复核 delegated 权限/scope；adapter 分支、sink/CAS/明文擦除语义不变 | Host 托管路径（G5/G9）仍未闭环 |
+| W3-05 | 文档收口（launcher 模块、README、`desktop-trial-wave2.md` 等，另一文档任务） | 已完成 | 对应文档任务与 W3 记录收口完成（以工作区文档为准） | 无（后续文档改动按常规同步规则） |
+| W3-06 | 任务拆分文档 W2/W3 实施记录与 L1–L3 状态回填（本章 + §9.0.1 + §13.4） | 已完成 | 本章、§2.2/§9.0/§12.3/§13 更新；Lead 最终复核通过 | 无（本次不 commit） |
+| W3-07 | e2e/provision 孤儿进程清理（desktop-messaging）：PID 跟踪清理替代全局扫描（已删 `pkill`/`pgrep` 模式），每次运行 `finally` 全量清理 control/gateway 等残留 | 已完成 | 五路径真实复跑全部 rc=0 且 `cleanup=ok`：`--fresh` 54.3s、幂等 43.3s、`--adapter-only` 26.8s、`--napcat-setup` 2.8s、`--fail-stage provision` 8.4s、`--fail-stage chain` 27.7s；`recorded_pids={}`、11 个 guarded 端口全关、只读 `pgrep` 为空；单测 86 OK（新增 `test_cleanup.py`）。此前残留导致端口回退 8445/18445（55434），已由 Lead 清理 | 清理失败必须暴露为失败/非零退出，不得静默掩盖 |
+
+> **W2/W3 统计**：共 11 条（W2-01…04 + W3-01…07），**全部已完成**；本节只记录 trial 事实，
+> 不改变 L0–L5 状态（L1/L2/L3 部分实现见 §14.5，整体验收仍未通过）。
+
+### 14.2 实施顺序调整说明（Native 先行）
+
+原方案建议顺序是 L0 → L1 → L2 → L3 → L4 → L5（设计 §10）。本轮的**实施顺序**调整为：先做
+Native 本机栈（W2-01，对应 L3 的“本机原生可运行”子集），同期做 L2 业务闭环（W2-02/W3），
+Tauri GUI 与 Compose 后端后补。理由引用 [`desktop-trial-wave2.md`](desktop-trial-wave2.md) §3.3：
+
+1. **Compose 路径在 Apple Silicon 上验证成本高**：`deploy/docker/suite.Dockerfile` 固定 `x64-linux`、
+   多个 Compose 服务固定 `linux/amd64`（设计 §2 已记录），本机需仿真/交叉构建，且容器内核语义
+   （UID/volume 权限、bind mount 的 0600 等价）还要逐项重验；既慢又不构成最终桌面形态。
+2. **Native 才是最终桌面形态**：设计 §1/§3.3 明确正式桌面默认 NativeBackend；先打通 Native 可尽早
+   暴露 PG TLS/SCRAM、四库逐库初始化、身份 bootstrap、服务 readiness、同源/TLS 与进程编排问题。
+3. **用户目标是“可使用”而不是“先覆盖全部阶段”**：设计 §10 本身建议先完成 L0–L2 作为可试用版本；
+   把 Native 本机子集提前，让“登录面板 + 消息闭环 + 停止无残留”尽早成为可验证事实。
+4. **复用 W1 契约**：数据目录布局（`launcher/core/src/paths.rs`）、`install-state.json` schema v1、
+   稳定错误码/退出码已冻结，Native 安装器直接对齐，成本低且为后续 NativeBackend 留接口。
+
+**这是实施顺序调整，不是验收结论变更**（同 `desktop-trial-wave2.md` §3.4）：L0 的 Tauri/系统信任、
+L1 的 Compose 故障矩阵、L2 的三平台真实 QQ、L3 的安装包/资源锁/NativeBackend、L4/L5 均未完成；
+本章不据此宣称任何 L 阶段通过。
+
+### 14.3 真实证据与未验证边界
+
+**已验证（本机 macOS arm64，2026-11-08）**
+
+- 安装/启停/冒烟：`python3 scripts/desktop/kiarabot.py install|start|status|stop|doctor|smoke` 可用；
+  服务 readiness 为真实 probe（非固定 sleep），停止后无残留子进程（README 命令与 W2-01 实现）。
+- 同源网关：默认 `https://localhost:8443`（默认端口 8443/18443；本机某次因残留进程自动回退
+  +2 到 8445/18445/55434，已清理；实际端口以 `data/desktop/config/endpoints.json` 为准）；实例 CA
+  已导入本机 **login keychain**；面板静态托管 + `/api/*`、`/ws/*` 反代；admin 登录密码只从
+  `data/desktop/secrets/admin-password`（0600）读取。
+- fake OneBot 真栈闭环（`e2e_real_stack.py --fresh` rc=0 ≈53s）：install → start → provision →
+  真实 Adapter 连真实 Runtime AdapterBridge → 真实 `plugins/local-reply` 经真实 SDK/PluginBridge →
+  fake OneBot 收到 `send_group_msg` 文本 **“收到：hello-desktop-w3-1”**（replies=1）→ stop 无残留。
+- 幂等复跑（同数据目录）rc=0 ≈45s：account/installation/instance 复用、离线 assignment no-op、
+  binding/凭据复用，不重复创建或授权。Lead 独立复跑幂等 e2e 也 exit 0（`reply_text=收到：
+  hello-desktop-w3-1`、plugin credential `state=BOOTSTRAP_DELIVERY_DELIVERED`、adapter readiness
+  `READY`、资源 `reused=true`）。
+- 单元测试：`scripts/desktop/tests` 最新 **148 passed / 4 skipped**（Lead 最新实跑；此前
+  75 passed / 6 skipped 快照保留，以最新为准；§13.4）。
+- NapCat：容器运行、WebUI `http://127.0.0.1:6099/webui/`、状态 `awaiting_user_login`（待用户扫码）。
+
+**未验证（不得暗示已具备）**
+
+- 真实 QQ 扫码后的消息闭环（需用户完成登录；脚本不代扫、不自动外发）；换号、失效 Token、
+  sink report/ACK 丢失、Adapter/NapCat 断线重启矩阵（L2-09）。
+- 三平台（Windows/Linux 任一）、安装包/签名/公证、PATH 隔离、Tauri 壳与系统信任导入（L0/L3/L4/L5）。
+- 真实 Compose 安装/启停、故障与恢复矩阵（L1）；证书轮换/续期、升级/回滚、备份/恢复、卸载
+  与信任清理（L5）。
+- target 契约翻转：adapter-bindings、plugin-state、desired-state 等 OpenAPI `x-contract-status`
+  与 registry target override 仍与源码实现不一致，未翻转（见 §14.4）。
+
+### 14.4 缺口清单（G 系列）与修复状态
+
+来源：[`desktop-messaging-gaps.md`](desktop-messaging-gaps.md) §9（G1–G9）+ 本轮 W3 修复。
+“已修”只表示该缺口在本机 trial 的产品路径上闭环，**不**表示对应 L 任务完成。
+
+| 缺口 | 级别 | 状态 | 说明/证据 | 后续归属 |
+| --- | --- | --- | --- | --- |
+| G1 新建资源的“精确子资源授权”无在线登记路径 | P0 | 已修（离线路径） | W3-01 提供 `kiarabot-identity-bootstrap --assignments FILE`（批量/原子/版本 CAS/审计）；`provision.py` 用它做 A/B 两次授权窗口。在线 assignments API 仍缺 | 在线路径 → L2-03（Control 接线 + 契约） |
+| G2 首次 Adapter 绑定语义矛盾（Control 强制 `expected_version` vs Runtime 创建） | P0 | 已修 | W3-01：Control 转发“带/不带 `expected_version`”两种形状，由 Runtime CAS 返回稳定 `CONFLICT`/`INVALID_ARGUMENT`；首绑走创建语义 | L2-04 |
+| plugin bootstrap delivery 的 report 被重新委托后 fail-closed | P0 | 已修 | W3-03/W3-04：report 复用创建命令委托；Runtime 首次 authorize 失败按 `CreateInstance` 方法策略复核；e2e 中 `BOOTSTRAP_DELIVERY_DELIVERED` | L2-05 |
+| G3 Control↔Runtime owner 通道缺配置 | P0 | 本机 trial 已解决（通用部署仍待） | `scripts/desktop/config.py` 生成的 `control.json` 含 `runtime/scheduler/model_endpoint`；`publish-configs` + 受控重启生效 | Compose/通用部署 → L1-04/L1-07 |
+| G4 recipient 登记只能离线 + 重启 | P1 | 部分缓解 | 本机 trial 用 registry 文件 + `publish-configs` + 受控重启；热更新未做 | L2-04 |
+| G5 Runtime→Host 命令缺部署映射（launch_profile/environment_names/arguments） | P1 | **未修** | 插件以 `externally_managed` 绕过 Host 托管；W3 e2e 明确记录该绕过 | L2-07/L3-04 |
+| G6 Adapter OneBot Token 只支持环境变量 | P1 | **未修** | `adapters/nonebot/.../__main__.py` 的文件装载未做；W3 chain 把 0600 文件读入子进程环境 | L2-06 |
+| G7 插件启用链 package sha 部署对齐 | P1 | **未修** | 启用/托管链仍受 G1/G5 与包哈希对齐影响 | L2-08 |
+| G8 无试运行 API | P2 | **未修** | 试运行只能由脚本/人工观测，不自动外发 | L2-09 |
+| G9 Host 不在 W2-01 五服务范围 | P2 | 设计边界 | W2-01 只起 PG + 五服务；Host 由 W3 chain 显式管理（或 externally_managed 绕过） | L2-09/L3-04 |
+| target 契约状态未翻转（adapter-bindings/plugin-state/desired-state 等） | P0 | **未修** | 先补真实 target 证据测试再翻转 OpenAPI `x-contract-status`/registry，防止把源码存在误当契约可用 | 契约任务 → L2-03/L2-04（先契约后实现） |
+| 证书轮换/续期 | P1 | **未修** | 本机 trial 叶证书有效期有限，到期需重装或等 L5 续期实现 | L5-02 |
+
+### 14.5 W2/W3 trial → L1/L2/L3 子集映射
+
+以下任务在 §2.2 中状态改为“部分实现（W2/W3 trial）”；未列出的 L1/L2/L3 任务仍为“待开始”。
+
+| L 任务 | 新状态 | 本轮覆盖的子集 | 仍未覆盖（整体验收所需的其余部分） |
+| --- | --- | --- | --- |
+| L1-01 | 部分实现（W2/W3 trial） | `data/desktop/install-state.json` 与 Rust launcher schema v1 兼容；安装幂等/阻塞/恢复在本机 install 实现 | Compose 后端安装状态、四库失败恢复矩阵、断电演练 |
+| L1-03 | 部分实现（W2/W3 trial） | Native 环境检查先行为 trial 提供**环境检查实现参考** | 真实 Compose 检查/context/project/卷 label（未做真实 Compose） |
+| L1-05 | 部分实现（W2/W3 trial） | 实例 CA/服务叶证书/PG TLS/秘密文件已由 `scripts/desktop/pki.py` 生成（0700/0600） | 浏览器/系统信任导入（L0）、卸载清理、轮换 |
+| L1-06 | 部分实现（W2/W3 trial） | 私有 PG cluster（回环、SCRAM+TLS）+ 四库逐库初始化 + migration/runtime 角色分离已在 native 实现 | Compose 路径、容量/满盘/多 writer 压测 |
+| L1-07 | 部分实现（W2/W3 trial） | 离线 `kiarabot-identity-bootstrap` 管理员/平台 peer/精确 assignment；W3-01 补 `--assignments` 工具 | Compose 编排接入、在线授权路径 |
+| L1-08 | 部分实现（W2/W3 trial） | 本机同源网关（静态 + `/api`/`/ws` 反代、Origin 保留）完成；CA 导入本机 login keychain | Compose nginx 浏览器侧 TLS、L0 系统信任方案与卸载清理 |
+| L1-09 | 部分实现（W2/W3 trial） | 五服务+PG+网关的启动顺序/真实 readiness/停止无残留（Native） | Compose 启停、故障矩阵、Host/Adapter 由 chain 管理而非 supervisor |
+| L2-03 | 部分实现（W2/W3 trial） | 平台 `qq` Account 创建（Control API）+ 离线精确授权（W3-01） | 在线 assignments 路径、契约翻转、panel 向导 |
+| L2-04 | 部分实现（W2/W3 trial） | 固定 recipient registry + `PUT /adapter-bindings/{accountId}`（首绑修复 G2） | 契约翻转、热更新、三平台 |
+| L2-05 | 部分实现（W2/W3 trial） | 凭据交付（`BOOTSTRAP_DELIVERY_DELIVERED`）、plugin delivery 闭环、GET 复核 | UI 展示、PENDING/UNKNOWN reissue 全矩阵、丢弃 ACK 演练 |
+| L2-06 | 部分实现（W2/W3 trial） | Adapter 真实进程启动注入（P07 环境变量/0700/0600 秘密文件/readiness） | Token 文件装载（G6）、容器网络矩阵、换号 |
+| L2-07 | 部分实现（W2/W3 trial） | Adapter/Bridge readiness 与分层状态在本机 trial 中可见 | NapCat/WebUI/QQ 在线/OneBot 认证独立展示、Host 托管链 |
+| L2-09 | 部分实现（W2/W3 trial） | fake OneBot 真栈闭环：账号→绑定→凭据→adapter→插件→回复（收到“收到：hello-desktop-w3-1”） | 真实 QQ 指定会话试运行、换号/失效 Token/断线/丢 ACK、G8 试运行 API |
+| L3-03 | 部分实现（W2/W3 trial） | macOS arm64 本机先行运行时（本机构建产物 + 本机 `.venv`）跑通 | 可重定位 Python 运行时、逐平台 wheel、安装包内布局 |
+| L3-04 | 部分实现（W2/W3 trial） | Native 安装/启停/状态/诊断的本机脚本实现 | Rust NativeBackend、备份/升级、跨平台、PATH 隔离验收 |
+
+### 14.6 外部前置与后续任务归属
+
+**外部前置（当前不具备或需人工完成）**
+
+- **真实 QQ 登录/扫码**：由用户在 NapCat WebUI 完成；CI 不默认发送外部消息，需要专用测试账号/会话。
+- **Windows 11 x64 与 macOS x86_64 构建机/runner、Apple/Windows 签名身份、公证凭据**：未具备，
+  阻塞 L3/L4/L5 的真实安装包与发布验收。
+- **Docker/colima**：本机用于 NapCat 容器与 WebUI（`http://127.0.0.1:6099/webui/`）；它不是桌面栈
+  的运行依赖，也不是 Compose 后端验收。
+- **干净机器/VM、发布 CI**：未准备，阻塞 L3-07/L4-07/L5-08 的干净环境验收。
+
+**后续归属**
+
+- Tauri 壳、系统信任导入、同源壳层 PoC → L0-01…L0-06；
+- Compose 真实安装/启停、故障与恢复矩阵、在线 assignments/契约翻转 → L1-01…L1-10、L2-03/L2-04；
+- 真实 QQ、换号/失效 Token/丢 ACK、试运行 API、panel 向导 → L2-06…L2-09；
+- NativeBackend、CMake install、资源锁、可重定位 Python、安装包 → L3-01…L3-07；
+- Windows 平台层 → L4-01…L4-07；
+- e2e/provision 运行后的孤儿进程清理与端口回归保护 → W3-07（desktop-messaging，已完成）；
+  清理失败必须暴露为失败/非零退出，不得静默掩盖。
+- 证书轮换、升级/回滚、备份/恢复、卸载/信任清理、release CI/SBOM → L5-01…L5-08。
+
+**维护规则**：本章只记录 W2/W3 trial 事实；任何 L 任务开始前仍按 §1.4、§10.3 重新冻结允许文件、
+版本与验收命令。本次回填只改本文，不 commit；W2/W3 代码变更的提交由 Lead 决定。

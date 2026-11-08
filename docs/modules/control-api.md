@@ -104,6 +104,10 @@
   `message.read` 必须显式授予，默认角色（含 admin）不派生。
 - 分页/幂等：`page_size`/`page_token`、`Idempotency-Key`、`expected_version`（正十进制 uint64
   字符串）；target 响应为显式 typed schema，不允许原始 proto JSON 直出（`owner_gateway/` 投影）。
+- adapter-binding 首绑：`PUT /api/v1/adapter-bindings/{accountId}` 的**首次创建**允许省略
+  `expected_version`（创建语义），已存在绑定必须携带当前版本做 CAS；Control owner gateway 不按
+  “缺版本”提前拒绝，交由 Runtime 判定并返回稳定 `CONFLICT`/`INVALID_ARGUMENT`（W3 G2 修复；
+  该 operation 的 target 契约状态仍为 `not_implemented`，本说明不翻转登记）。
 - WS：`api/asyncapi.yaml` 8 个 channel，首帧 hello/resume，事件 envelope 为
   `{schema_version,event_type,sequence,occurred_at,payload,owner_cursor?}`；close code 4400/4401/
   4403/1011/1013/1001，RESYNC 理由三值；target 状态以 `proto/tests/contract_status.json` 的

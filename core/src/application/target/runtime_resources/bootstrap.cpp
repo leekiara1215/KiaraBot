@@ -71,6 +71,14 @@ Permission bootstrap_manage_permission(BootstrapPeerFamily family) {
                                                 : Permission::PluginManage;
 }
 
+// The report RPC method policy admits only RESOURCE_INSTANCE scopes (runtime.proto
+// ReportPluginBootstrapDelivery scope_kinds). The create-with-recipient fallback below re-checks
+// the authority the create command actually held using that command's own method policy
+// (plugin.manage on the parent installation) so Identity validates the same permission/scope pair.
+// It does not widen the report RPC's declared scope universe.
+constexpr std::string_view kPluginCreateInstanceMethod =
+    "kiarabot.v1.RuntimeService/CreateInstance";
+
 std::uint64_t normalized_bootstrap_credential_version(const BridgeCredentialRecord& record) {
   return record.version == 0 ? kBridgeCredentialVersion : record.version;
 }
@@ -321,6 +329,34 @@ read_delivery(RuntimeUnitOfWorkFactory& transactions, const CommandContext& cont
       });
 }
 
+// Read-only lookup of the installation that owns a plugin instance. Authorization calls are
+// network operations and must complete outside every UoW, so this helper releases its short read
+// transaction before the caller can retry authorization on the parent installation scope.
+Outcome<std::optional<ResourceRef>>
+instance_parent_installation(RuntimeUnitOfWorkFactory& transactions, const CommandContext& context,
+                             const ResourceRef& instance) {
+  if (instance.kind != ResourceKind::Instance || !canonical(instance.id.value)) {
+    return invalid_runtime_input();
+  }
+  return with_work<std::optional<ResourceRef>>(
+      transactions, context,
+      [&](RuntimeUnitOfWork& work, TimePoint) -> Outcome<std::optional<ResourceRef>> {
+        auto found = work.instances().find(InstanceId{instance.id.value});
+        if (const auto* rejected = std::get_if<Failure>(&found)) {
+          return *rejected;
+        }
+        const auto& value = std::get<std::optional<PluginInstance>>(found);
+        if (!value) {
+          return std::optional<ResourceRef>{};
+        }
+        if (!canonical(value->installation.value)) {
+          return internal_failure();
+        }
+        return std::optional<ResourceRef>{
+            ResourceRef{ResourceKind::Installation, ResourceId{value->installation.value}}};
+      });
+}
+
 class RuntimeBootstrapDeliveryApplicationImpl final : public RuntimeBootstrapDeliveryApplication {
 public:
   explicit RuntimeBootstrapDeliveryApplicationImpl(BootstrapDeliveryDependencies dependencies)
@@ -496,6 +532,38 @@ public:
     auto checked = authorize(authorization_, request.context.authentication,
                              bootstrap_manage_permission(family), request.context.method,
                              {request.resource}, request.context.deadline);
+    if (family == BootstrapPeerFamily::Plugin) {
+      if (const auto* rejected = std::get_if<Failure>(&checked)) {
+        // Plugin creation allocates the instance identity inside Runtime. Control's
+        // create-with-recipient delegation is therefore scoped to the parent installation (the
+        // caller cannot hold an exact grant for a UUID that does not exist yet), so the exact
+        // instance check above fails for the delivery report of the very command that created the
+        // instance. This report is no-secret evidence for that same command: the RPC boundary
+        // already authenticated the registered Control peer and set control_peer_authorized.
+        // Retry plugin.manage on the instance's parent installation - the exact authority the
+        // create command delegated - using the create RPC policy so Identity accepts the parent
+        // scope kind. The reply/denial binding is revalidated by authorize() exactly like the
+        // first attempt. If the parent is unknown or the fallback is denied, keep the ORIGINAL
+        // failure so a report never becomes a backdoor and denial codes stay stable; adapter
+        // reports keep their exact account scope.
+        const Failure original = *rejected;
+        auto installation =
+            instance_parent_installation(transactions_, request.context, request.resource);
+        if (const auto* failure = std::get_if<Failure>(&installation)) {
+          return *failure;
+        }
+        const auto& parent = std::get<std::optional<ResourceRef>>(installation);
+        if (!parent) {
+          return original;
+        }
+        checked = authorize(
+            authorization_, request.context.authentication, bootstrap_manage_permission(family),
+            std::string{kPluginCreateInstanceMethod}, {*parent}, request.context.deadline);
+        if (std::holds_alternative<Failure>(checked)) {
+          return original;
+        }
+      }
+    }
     if (const auto* rejected = std::get_if<Failure>(&checked)) {
       return *rejected;
     }

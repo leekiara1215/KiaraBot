@@ -6,6 +6,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <stdexcept>
@@ -25,6 +26,7 @@
 #include "kiarabot/core/domain/target/identity_policy.hpp"
 #include "kiarabot/core/runtime/platform/service_config.hpp"
 #include "kiarabot/core/runtime/platform/target_codec.hpp"
+#include "kiarabot/infrastructure/identity_crypto/assignment_fingerprint.hpp"
 #include "kiarabot/infrastructure/identity_crypto/factories.hpp"
 #include "kiarabot/infrastructure/identity_crypto/key_files.hpp"
 #include "kiarabot/infrastructure/identity_crypto/peer_certificate.hpp"
@@ -134,7 +136,7 @@ bool exact(const Json& object, std::initializer_list<std::string_view> keys) {
   }
   return true;
 }
-Json enrollment(const std::string& path) {
+Json strict_json(const std::string& path, std::size_t maximum) {
   std::vector<std::set<std::string>> objects;
   bool duplicate = false;
   const auto callback = [&](int, Json::parse_event_t event, Json& value) {
@@ -147,7 +149,12 @@ Json enrollment(const std::string& path) {
     }
     return true;
   };
-  auto result = Json::parse(read_metadata(path, 64 * 1024), callback);
+  auto result = Json::parse(read_metadata(path, maximum), callback);
+  require(!duplicate);
+  return result;
+}
+Json enrollment(const std::string& path) {
+  auto result = strict_json(path, 64 * 1024);
   const auto known =
       result.contains("platform_peers")
           ? exact(result, {"schema_version", "administrator_id", "password_credential_id",
@@ -158,7 +165,7 @@ Json enrollment(const std::string& path) {
                   {"schema_version", "administrator_id", "password_credential_id", "username",
                    "control_id", "control_credential_id", "control_certificate_chain_file",
                    "control_san", "administrator_assignments", "control_assignments"});
-  require(!duplicate && known);
+  require(known);
   require(result["schema_version"].is_number_integer() && result["schema_version"] == 1);
   return result;
 }
@@ -380,16 +387,126 @@ std::vector<PlatformEnrollment> platform_peers(const Json& document) {
   }
   return result;
 }
+// Assignments mode never verifies transport certificates and apply_assignments never touches the
+// certificate port; this explicit stub avoids loading TLS material the mode does not use. Any
+// accidental call fails closed instead of fabricating a verified peer.
+class UnusedPeerCertificates final : public t::PeerCertificatePort {
+public:
+  t::Outcome<t::VerifiedPeer> verify(std::span<const std::byte>, const t::RegisteredPeer&,
+                                     t::TimePoint) override {
+    return t::rejected(t::ErrorCode::Internal, t::Recovery::Diagnose);
+  }
+};
+// Stable, non-secret installer diagnostics. The wire code is the contract; the message never
+// includes assignment IDs, principals, paths or database details.
+std::string assignment_failure_message(t::ErrorCode code) {
+  switch (code) {
+  case t::ErrorCode::InvalidArgument:
+    return "offline assignment input rejected";
+  case t::ErrorCode::NotFound:
+    return "offline assignment target not found";
+  case t::ErrorCode::Conflict:
+    return "offline assignment conflicts with current identity state";
+  case t::ErrorCode::Timeout:
+    return "offline assignment command timed out";
+  case t::ErrorCode::UpstreamUnavailable:
+    return "offline identity database unavailable";
+  case t::ErrorCode::CapabilityNotSupported:
+    return "offline assignment mode is not supported by this identity schema";
+  case t::ErrorCode::Internal:
+    return "offline assignment command failed";
+  default:
+    return "offline assignment command failed";
+  }
+}
+// Frozen offline assignment schema (schema_version 1). Strict top-level/per-row keys: fixed roles
+// are not representable, so the installer can only converge explicit permission/scope pairs.
+std::vector<t::OfflineAssignmentUpdate> offline_assignments(const std::string& path) {
+  constexpr std::size_t kMaximumAssignments = 256;
+  constexpr std::size_t kMaximumScope = 128;
+  const auto document = strict_json(path, 1024 * 1024);
+  require(exact(document, {"schema_version", "assignments"}));
+  require(document["schema_version"].is_number_integer() && document["schema_version"] == 1);
+  const auto& rows = document["assignments"];
+  require(rows.is_array() && rows.size() <= kMaximumAssignments);
+  std::vector<t::OfflineAssignmentUpdate> result;
+  result.reserve(rows.size());
+  for (const auto& row : rows) {
+    const bool has_expected = row.is_object() && row.contains("expected_version");
+    require(has_expected ? exact(row, {"assignment_id", "principal_id", "permissions", "scope",
+                                       "expected_version"})
+                         : exact(row, {"assignment_id", "principal_id", "permissions", "scope"}));
+    t::OfflineAssignmentUpdate update{{identifier(row, "assignment_id")},
+                                      {identifier(row, "principal_id")},
+                                      {},
+                                      {},
+                                      std::nullopt};
+    require(row["permissions"].is_array() && !row["permissions"].empty() &&
+            row["permissions"].size() <= t::kPermissionNames.size());
+    for (const auto& permission : row["permissions"]) {
+      require(permission.is_string());
+      update.permissions.push_back(take(t::permission_from_name(permission.get<std::string>())));
+    }
+    require(row["scope"].is_array() && !row["scope"].empty() &&
+            row["scope"].size() <= kMaximumScope);
+    for (const auto& resource : row["scope"]) {
+      require(exact(resource, {"kind", "id"}));
+      kiarabot::v1::ResourceKind kind;
+      require(kiarabot::v1::ResourceKind_Parse(text(resource, "kind"), &kind));
+      kiarabot::v1::ResourceRef wire;
+      wire.set_kind(kind);
+      wire.set_id(text(resource, "id"));
+      update.scope.push_back(take(codec::from_wire(wire)));
+    }
+    if (has_expected) {
+      require(row["expected_version"].is_number_integer());
+      const auto version = row["expected_version"].get<std::int64_t>();
+      require(version > 0);
+      update.expected_version = t::ResourceVersion{static_cast<std::uint64_t>(version)};
+    }
+    result.push_back(std::move(update));
+  }
+  return result;
+}
 int execute(int argc, char* argv[]) {
   if (argc == 2 && std::string_view(argv[1]) == "--help") {
-    std::cout << "usage: kiarabot-identity-bootstrap --config CONFIG --enrollment ENROLLMENT "
-                 "--password-file PASSWORD\n"
-                 "       kiarabot-identity-bootstrap --config CONFIG --status\n";
+    std::cout
+        << "usage: kiarabot-identity-bootstrap --config CONFIG --enrollment ENROLLMENT "
+           "--password-file PASSWORD\n"
+           "       kiarabot-identity-bootstrap --config CONFIG --assignments ASSIGNMENTS\n"
+           "       kiarabot-identity-bootstrap --config CONFIG --status\n"
+           "\n"
+           "Trusted OFFLINE Identity administration. Never an RPC; requires the instance\n"
+           "configuration and filesystem access to its database/TLS secret material.\n"
+           "\n"
+           "--enrollment: once-only initial administrator/Control/platform-peer enrollment\n"
+           "  (strict JSON schema_version 1).\n"
+           "--assignments: converge caller-identified exact assignments on an already "
+           "bootstrapped\n"
+           "  instance. Strict JSON, at most 256 rows / 1 MiB:\n"
+           "  {\"schema_version\":1,\"assignments\":[\n"
+           "    {\"assignment_id\":\"<uuid>\",\"principal_id\":\"<uuid>\",\n"
+           "     \"permissions\":[\"account.read\"],\n"
+           "     \"scope\":[{\"kind\":\"RESOURCE_ACCOUNT\",\"id\":\"<uuid>\"}],\n"
+           "     \"expected_version\":1}]}\n"
+           "  * assignment_id is the idempotency key and is mandatory;\n"
+           "  * absent ID -> create; expected_version MUST be omitted;\n"
+           "  * present ID with different content -> update; expected_version MUST match the\n"
+           "    current version (otherwise CONFLICT);\n"
+           "  * identical Active content -> unchanged (no write at all);\n"
+           "  * revoked IDs are permanent tombstones and are never restarted;\n"
+           "  * only explicit permissions are accepted (no role form);\n"
+           "  * all rows commit in ONE transaction: on failure nothing changes.\n"
+           "  stdout: one {\"assignment_id\",\"outcome\",\"version\"} JSON line per row; a "
+           "failure\n"
+           "  prints stable {\"code\",\"message\"} JSON and exits 1.\n"
+           "--status: print the durable bootstrap marker state without writing.\n";
     return 0;
   }
   std::string config_path;
   std::string enrollment_path;
   std::string password_path;
+  std::string assignments_path;
   bool status = false;
   for (int index = 1; index < argc; ++index) {
     const std::string_view option(argv[index]);
@@ -403,14 +520,27 @@ int execute(int argc, char* argv[]) {
     auto* destination = option == "--config"          ? &config_path
                         : option == "--enrollment"    ? &enrollment_path
                         : option == "--password-file" ? &password_path
+                        : option == "--assignments"   ? &assignments_path
                                                       : nullptr;
     if (!destination || !destination->empty()) {
       return 2;
     }
     *destination = argv[++index];
   }
-  if (config_path.empty() || (status ? !enrollment_path.empty() || !password_path.empty()
-                                     : enrollment_path.empty() || password_path.empty())) {
+  if (config_path.empty()) {
+    return 2;
+  }
+  const bool bootstrap_mode = !enrollment_path.empty() || !password_path.empty();
+  const bool assignments_mode = !assignments_path.empty();
+  if (status) {
+    if (bootstrap_mode || assignments_mode) {
+      return 2;
+    }
+  } else if (assignments_mode) {
+    if (bootstrap_mode) {
+      return 2;
+    }
+  } else if (enrollment_path.empty() || password_path.empty()) {
     return 2;
   }
   auto loaded = platform::load_service_config(config_path, t::Service::Identity);
@@ -429,6 +559,33 @@ int execute(int argc, char* argv[]) {
     std::cout << "operation=bootstrap_status state="
               << (marker.state == t::BootstrapState::Consumed ? "consumed" : "required")
               << " version=" << marker.version.value << '\n';
+    return 0;
+  }
+  if (assignments_mode) {
+    auto updates = offline_assignments(assignments_path);
+    auto fingerprints = take(crypto::make_assignment_fingerprints());
+    auto random = take(crypto::make_random());
+    const auto now =
+        std::chrono::time_point_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now());
+    UnusedPeerCertificates certificates;
+    t::IdentityAdminApplication application(*factory, certificates);
+    t::OfflineAssignmentBatch request{{random_id(*random), random_id(*random), random_id(*random),
+                                       now + std::chrono::seconds{120}},
+                                      std::move(updates)};
+    auto outcome = application.apply_assignments(request, *fingerprints);
+    if (const auto* error = std::get_if<t::Failure>(&outcome)) {
+      throw Rejected{*error};
+    }
+    for (const auto& result : std::get<std::vector<t::OfflineAssignmentResult>>(outcome)) {
+      const auto name = result.outcome == t::OfflineAssignmentOutcome::Created   ? "created"
+                        : result.outcome == t::OfflineAssignmentOutcome::Updated ? "updated"
+                                                                                 : "unchanged";
+      std::cout << Json{{"assignment_id", result.assignment_id.value},
+                        {"outcome", name},
+                        {"version", result.version.value}}
+                       .dump()
+                << '\n';
+    }
     return 0;
   }
   const auto document = enrollment(enrollment_path);
@@ -487,18 +644,38 @@ int execute(int argc, char* argv[]) {
 }
 } // namespace
 int main(int argc, char* argv[]) {
+  bool assignments_mode = false;
+  for (int index = 1; index < argc; ++index) {
+    if (std::string_view(argv[index]) == "--assignments") {
+      assignments_mode = true;
+    }
+  }
   try {
     return execute(argc, argv);
   } catch (const Rejected& error) {
     const auto encoded = codec::to_wire(error.failure.code);
     const auto* code = std::get_if<kiarabot::v1::ErrorCode>(&encoded);
-    std::cerr << "operation=bootstrap outcome=failed error_code="
+    if (assignments_mode) {
+      std::cout << Json{{"code", code ? kiarabot::v1::ErrorCode_Name(*code) : "INTERNAL"},
+                        {"message", assignment_failure_message(error.failure.code)}}
+                       .dump()
+                << '\n';
+    }
+    std::cerr << "operation=" << (assignments_mode ? "assignments" : "bootstrap")
+              << " outcome=failed error_code="
               << (code ? kiarabot::v1::ErrorCode_Name(*code) : "INTERNAL") << " acceptance="
               << (error.failure.acceptance == t::Acceptance::Unknown ? "unknown" : "not_accepted")
               << '\n';
     return 1;
   } catch (...) {
-    std::cerr << "operation=bootstrap outcome=failed error_code=INTERNAL\n";
+    if (assignments_mode) {
+      std::cout << Json{{"code", "INTERNAL"},
+                        {"message", assignment_failure_message(t::ErrorCode::Internal)}}
+                       .dump()
+                << '\n';
+    }
+    std::cerr << "operation=" << (assignments_mode ? "assignments" : "bootstrap")
+              << " outcome=failed error_code=INTERNAL\n";
     return 1;
   }
 }

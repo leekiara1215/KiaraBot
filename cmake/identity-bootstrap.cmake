@@ -24,4 +24,18 @@ if(UNIX)
   set_tests_properties(p04_identity_bootstrap PROPERTIES
     LABELS "p04;integration;security;fault" TIMEOUT 120
     ENVIRONMENT "PATH=${BOOTSTRAP_OPENSSL_BIN_DIR}:${BOOTSTRAP_PYTHON_BIN_DIR}:$ENV{PATH}")
+  # G1 product path: the same owned fixture also exercises the trusted offline `--assignments`
+  # installer against the real PG adapters. Environment-gated so the fixture imported by many e2e
+  # suites keeps its baseline state.
+  add_test(NAME p04_identity_bootstrap_offline_assignments COMMAND "${KIARABOT_TARGET_PYTHON}"
+    "${CMAKE_SOURCE_DIR}/infrastructure/postgres/tests/run_database_test.py"
+    --pg-bin "${KIARABOT_TEST_PG_BIN}" --openssl "${KIARABOT_TEST_OPENSSL}"
+    --initializer $<TARGET_FILE:kiarabot-pg-initialize>
+    --test "${CMAKE_SOURCE_DIR}/core/tests/platform/identity_bootstrap_test.py"
+    --test-argument $<TARGET_FILE:kiarabot-identity-bootstrap>
+    --test-argument "${KIARABOT_TEST_PG_BIN}")
+  set_tests_properties(p04_identity_bootstrap_offline_assignments PROPERTIES
+    LABELS "p04;integration;security" TIMEOUT 120
+    ENVIRONMENT
+      "PATH=${BOOTSTRAP_OPENSSL_BIN_DIR}:${BOOTSTRAP_PYTHON_BIN_DIR}:$ENV{PATH};KIARABOT_OFFLINE_ASSIGNMENT_TEST=1")
 endif()

@@ -1,19 +1,75 @@
 #include "kiarabot/core/application/target/identity_admin_application.hpp"
 
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
 #include <exception>
+#include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 
+#include "identity_security_application_detail.hpp"
+#include "kiarabot/core/domain/target/identity_invalidation.hpp"
 #include "kiarabot/core/domain/target/identity_state_rules.hpp"
 
 namespace kiarabot::core::target {
 namespace {
+namespace detail = identity_security_detail;
+
 constexpr std::size_t kMaximumPlatformPeers = 16;
+// Bounded trusted installer input: one batch is one transaction, so both dimensions stay small.
+constexpr std::size_t kMaximumOfflineAssignments = 256;
+constexpr std::size_t kMaximumOfflineAssignmentScope = 128;
+// Ordinary success receipts retain at least the domain minimum of 7 days.
+constexpr auto kOfflineAssignmentReceiptRetention = std::chrono::hours{24 * 7};
+constexpr std::size_t kOfflineAssignmentReceiptCapacity = 10000;
+constexpr std::string_view kOfflineApplyAssignmentMethod = "OfflineApplyAssignment";
+
 Failure internal_failure() {
   return rejected(ErrorCode::Internal, Recovery::Diagnose);
 }
+Failure conflict_read_current() {
+  return rejected(ErrorCode::Conflict, Recovery::ReadCurrent);
+}
+Failure invalid_input() {
+  return rejected(ErrorCode::InvalidArgument, Recovery::CorrectInput);
+}
+Failure not_found_read_current() {
+  return rejected(ErrorCode::NotFound, Recovery::ReadCurrent);
+}
+ExactAssignmentSpec offline_spec(const OfflineAssignmentUpdate& update) {
+  return {update.principal, ExplicitAssignmentSpec{update.permissions, update.scope}};
+}
+// Explicit permissions form one permission set shared by every exact scope resource, so content
+// equality compares the resource -> permission-set map, never an ordering-sensitive vector.
+bool same_explicit_content(const ExactAssignment& stored, const OfflineAssignmentUpdate& desired) {
+  if (stored.subject != desired.principal || !stored.roles.empty()) {
+    return false;
+  }
+  std::map<ResourceRef, std::set<Permission>, PolicyResourceLess> stored_permissions;
+  for (const auto& binding : stored.explicit_permissions) {
+    stored_permissions[binding.resource].insert(binding.permission);
+  }
+  std::map<ResourceRef, std::set<Permission>, PolicyResourceLess> desired_permissions;
+  for (const auto& resource : desired.scope) {
+    auto& permissions = desired_permissions[resource];
+    permissions.insert(desired.permissions.begin(), desired.permissions.end());
+  }
+  return stored_permissions == desired_permissions;
+}
+// Receipt identity for the offline mutation: the assignment ID is the operation's idempotency key,
+// and the create/update mode (including the update CAS version) makes later legitimate updates a
+// distinct command instead of an ID collision.
+std::string offline_receipt_key(const OfflineAssignmentUpdate& update) {
+  return update.expected_version ? update.assignment_id.value +
+                                       ":update:" + std::to_string(update.expected_version->value)
+                                 : update.assignment_id.value + ":create";
+}
+
 // Only the target platform services that must call Identity as an mTLS consumer/mutator peer.
 // Control keeps its dedicated enrollment shape and Identity is never a client of itself here.
 bool service_peer(Service service) {
@@ -484,6 +540,203 @@ IdentityAdminApplication::bootstrap_offline(const OfflineIdentityBootstrap& requ
                      Recovery::QuerySameIdentity, std::nullopt, std::nullopt};
     }
     return internal_failure();
+  } catch (...) {
+    return internal_failure();
+  }
+}
+
+Outcome<std::vector<OfflineAssignmentResult>>
+IdentityAdminApplication::apply_assignments(const OfflineAssignmentBatch& request,
+                                            IdentityAssignmentFingerprintPort& fingerprints) {
+  try {
+    if (!detail::bounded_text(request.context.request_id) ||
+        !detail::bounded_text(request.context.trace_id) ||
+        request.assignments.size() > kMaximumOfflineAssignments) {
+      return invalid_input();
+    }
+    // Phase 1: trusted input shape and content fingerprints before any database transaction. The
+    // mature adapter rejects unknown/duplicate permissions, invalid/duplicate exact scopes and
+    // mismatched target/version presence; nothing here is persisted.
+    std::set<std::string> assignment_ids;
+    std::vector<Sha256Digest> digests;
+    digests.reserve(request.assignments.size());
+    for (const auto& update : request.assignments) {
+      if (!valid_uuid_text(update.assignment_id.value) ||
+          !valid_uuid_text(update.principal.value) || update.permissions.empty() ||
+          update.permissions.size() > kPermissionNames.size() || update.scope.empty() ||
+          update.scope.size() > kMaximumOfflineAssignmentScope ||
+          (update.expected_version && update.expected_version->value == 0) ||
+          !assignment_ids.insert(update.assignment_id.value).second) {
+        return invalid_input();
+      }
+      // Creation rows carry a caller-assigned ID that the RPC fingerprint domain represents as a
+      // server-generated one; the receipt key below binds that ID instead, while the digest binds
+      // the exact desired permission/scope content.
+      const auto specified =
+          update.expected_version
+              ? fingerprints.set_assignment(offline_spec(update), update.assignment_id,
+                                            update.expected_version)
+              : fingerprints.set_assignment(offline_spec(update), std::nullopt, std::nullopt);
+      if (const auto* failure = std::get_if<Failure>(&specified)) {
+        return *failure;
+      }
+      digests.push_back(std::get<Sha256Digest>(specified));
+    }
+    auto opened = detail::begin(transactions_, request.context);
+    if (const auto* failure = std::get_if<Failure>(&opened)) {
+      return *failure;
+    }
+    auto work = std::get<detail::Work>(std::move(opened));
+    // The durable once-only marker is the ONLY actor source available offline: it records the
+    // installation administrator enrolled during bootstrap. A missing/required marker is not an
+    // implicit administrator and must fail closed.
+    auto marker = work.transaction->bootstrap().state();
+    if (const auto* failure = std::get_if<Failure>(&marker)) {
+      return *failure;
+    }
+    const auto& bootstrap = std::get<AdministratorBootstrap>(marker);
+    if (bootstrap.state != BootstrapState::Consumed || !bootstrap.administrator ||
+        !valid_uuid_text(bootstrap.administrator->value)) {
+      return conflict_read_current();
+    }
+    const SubjectId actor = *bootstrap.administrator;
+    std::map<std::string, AuthorizationState> watermarks;
+    std::vector<OfflineAssignmentResult> results;
+    results.reserve(request.assignments.size());
+    for (std::size_t index = 0; index < request.assignments.size(); ++index) {
+      const auto& update = request.assignments[index];
+      auto found = work.transaction->principals().find(update.principal);
+      if (const auto* failure = std::get_if<Failure>(&found)) {
+        return *failure;
+      }
+      const auto& principal = std::get<std::optional<Principal>>(found);
+      if (!principal) {
+        return not_found_read_current();
+      }
+      if (principal->id != update.principal || principal->version.value == 0 ||
+          !known_principal_kind(principal->kind)) {
+        return internal_failure();
+      }
+      if (principal->state != LifecycleState::Active) {
+        return conflict_read_current();
+      }
+      const auto spec = offline_spec(update);
+      const auto valid_spec = validate_assignment_spec(spec, *principal);
+      if (const auto* failure = std::get_if<Failure>(&valid_spec)) {
+        return *failure;
+      }
+      auto existing = work.transaction->exact_assignments().current(update.assignment_id);
+      if (const auto* failure = std::get_if<Failure>(&existing)) {
+        return *failure;
+      }
+      const auto& record = std::get<std::optional<AssignmentStateRecord>>(existing);
+      std::optional<AssignmentStateRecord> previous;
+      if (record) {
+        if (record->assignment.id != update.assignment_id ||
+            record->assignment.subject != update.principal) {
+          return internal_failure();
+        }
+        // Revoked identifiers retain permanent evidence and are never recreated or revived; even
+        // identical content is not effective again.
+        if (record->state != AssignmentState::Active) {
+          return conflict_read_current();
+        }
+        if (same_explicit_content(record->assignment, update)) {
+          results.push_back({update.assignment_id, OfflineAssignmentOutcome::Unchanged,
+                             record->assignment.version});
+          continue;
+        }
+        previous = *record;
+      }
+      // Reuses the online domain preparation: create requires an absent expected version and
+      // version 1; update requires the matching current version and owner. A create that carries
+      // expected_version is NOT_FOUND; a changed update without the matching version is CONFLICT.
+      auto prepared =
+          prepare_assignment(update.assignment_id, spec, *principal,
+                             previous ? &previous->assignment : nullptr, update.expected_version);
+      if (const auto* failure = std::get_if<Failure>(&prepared)) {
+        return *failure;
+      }
+      auto& assignment = std::get<ExactAssignment>(prepared);
+      const auto outcome =
+          previous ? OfflineAssignmentOutcome::Updated : OfflineAssignmentOutcome::Created;
+      const ReceiptKey key{actor,
+                           std::string{kOfflineApplyAssignmentMethod},
+                           {ResourceKind::Assignment, ResourceId{update.assignment_id.value}},
+                           offline_receipt_key(update)};
+      const auto expiry = detail::add_lifetime(work.now, kOfflineAssignmentReceiptRetention);
+      if (const auto* failure = std::get_if<Failure>(&expiry)) {
+        return *failure;
+      }
+      const CommandReceipt write{key, digests[index], ReplayResult(assignment), work.now,
+                                 std::get<TimePoint>(expiry)};
+      auto written = work.transaction->receipts().insert(
+          write, ReceiptCapacity{kOfflineAssignmentReceiptCapacity});
+      if (const auto* failure = std::get_if<Failure>(&written)) {
+        return *failure;
+      }
+      if (std::get<ReceiptWrite>(written).duplicate) {
+        // An identical committed mutation would have matched the stored content above, so a
+        // duplicate receipt means the assignment moved again afterwards. Never replay stale facts.
+        return conflict_read_current();
+      }
+      // Advance the target authorization watermark in the same physical transaction. Offline mode
+      // does not append the online invalidation stream (services are stopped during installation);
+      // the version change is what restarted consumers observe.
+      auto watermark = watermarks.find(update.principal.value);
+      if (watermark == watermarks.end()) {
+        auto authorization = work.transaction->authorizations().find(update.principal);
+        if (const auto* failure = std::get_if<Failure>(&authorization)) {
+          return *failure;
+        }
+        const auto& current = std::get<std::optional<AuthorizationState>>(authorization);
+        if (!current || current->subject != update.principal || current->version.value == 0) {
+          return internal_failure();
+        }
+        watermark = watermarks.emplace(update.principal.value, *current).first;
+      }
+      auto advanced = assignment_changed(watermark->second, watermark->second.version);
+      if (const auto* failure = std::get_if<Failure>(&advanced)) {
+        return *failure;
+      }
+      const auto previous_watermark = watermark->second.version;
+      const auto saved_watermark = work.transaction->authorizations().save(
+          std::get<AuthorizationState>(advanced), previous_watermark);
+      if (const auto* failure = std::get_if<Failure>(&saved_watermark)) {
+        return *failure;
+      }
+      watermark->second = std::get<AuthorizationState>(advanced);
+      const auto saved = work.transaction->exact_assignments().save_state(
+          AssignmentStateRecord{assignment, AssignmentState::Active, std::nullopt},
+          previous ? std::optional<ResourceVersion>{previous->assignment.version} : std::nullopt);
+      if (const auto* failure = std::get_if<Failure>(&saved)) {
+        return *failure;
+      }
+      const auto audit = work.transaction->journal().append_audit(
+          AuditEntry{actor,
+                     {ResourceKind::Assignment, ResourceId{update.assignment_id.value}},
+                     request.context.request_id,
+                     request.context.trace_id,
+                     std::string{kOfflineApplyAssignmentMethod},
+                     std::nullopt,
+                     assignment.version,
+                     work.now});
+      if (const auto* failure = std::get_if<Failure>(&audit)) {
+        return *failure;
+      }
+      results.push_back({update.assignment_id, outcome, assignment.version});
+    }
+    const auto checkpoint = detail::final_check(work, request.context, TimePoint::max(), false);
+    if (const auto* failure = std::get_if<Failure>(&checkpoint)) {
+      return *failure;
+    }
+    const auto committed = detail::committed(*work.transaction);
+    if (const auto* failure = std::get_if<Failure>(&committed)) {
+      return *failure;
+    }
+    return results;
+  } catch (const std::bad_alloc&) {
+    return rejected(ErrorCode::UpstreamUnavailable, Recovery::Backoff);
   } catch (...) {
     return internal_failure();
   }

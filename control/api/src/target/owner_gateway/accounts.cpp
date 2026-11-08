@@ -29,8 +29,12 @@ std::optional<OwnerHttpResult> handle_accounts(const RequestContext& context, co
     }
     if (method == "PUT") {
       wire::RuntimeBindAdapterRequest input;
+      // Creation omits expected_version and updates require it (OpenAPI "writes reject missing
+      // expected_version except creation"). Control cannot know whether Runtime already holds a
+      // binding, so it forwards both shapes unchanged: Runtime performs the CAS and returns the
+      // stable CONFLICT/INVALID_ARGUMENT decision instead of Control rejecting creation up front.
       if (!json_request(request.body, input) || !input.has_binding() ||
-          input.binding().account_id() != account || !input.has_expected_version()) {
+          input.binding().account_id() != account) {
         return context.error(wire::INVALID_ARGUMENT);
       }
       if (!fill_context(input.mutable_context(), request_id, trace_id, request)) {
