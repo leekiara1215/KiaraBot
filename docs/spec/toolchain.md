@@ -21,6 +21,7 @@ T03b Python SDK 固定 Python 3.11.18，依赖以 sdk/python/uv.lock 为准；�
 | CMake | 3.24+ | 版本、dev/proto/full 配置和构建 |
 | GNU Make | 3.81+ | 版本；预设使用 Unix Makefiles |
 | C++ 编译器 | AppleClang 15+、Clang 16+ 或 GCC 13+，支持 C++20 | 预定义宏和 C++20 编译、运行 |
+| Rust | stable 通道（`launcher/rust-toolchain.toml` 固定通道、profile 与组件；当前实际解析 rustc/cargo 1.99.1，含 rustfmt、clippy） | `cargo --version`；`cd launcher && cargo fmt --check`、`cargo clippy --workspace --all-targets --locked -- -D warnings`、`cargo test --workspace --locked` |
 | protoc | 25+ | 版本、C++ 和 descriptor 生成 |
 | grpc_cpp_plugin | 与 gRPC runtime 使用同一 release 系列 | 实际生成 gRPC C++ 文件；插件不保证支持 `--version` |
 | protobuf runtime / gRPC runtime | 分别为 25.0+ / 1.60.0+ | proto CMake 配置、编译和 CTest |
@@ -36,6 +37,43 @@ protoc 与 protobuf runtime 必须遵守官方跨版本兼容窗口；优先使�
 GitHub Actions 的 dev 构建使用 GCC 13 和 Clang 16；proto job 使用固定到 `ce613c41372b23b1f51333815feb3edd87ef8a8b` 的 vcpkg registry/tool，解析 Protobuf 29.3（C++ runtime 5.29.3）和 gRPC 1.71.0。CI 工具锁文件为 `scripts/ci/package-lock.json`，其中包含 Redocly CLI 2.72.1 和 AsyncAPI parser 3.6.6；Node.js 使用 22。actionlint 固定为 1.7.7，Gitleaks 固定为 8.28.0。详见 [CI/CD 流程方案](ci-gates.md)。
 
 CI 的 C++ 静态分析 job 使用 `build/dev/compile_commands.json` 分析 dev 预设的全部翻译单元（`clang-analyzer-*`，warning 即失败）；`control/api` 与 `infrastructure` 的完整覆盖仍由本机 `scripts/quality/check-tidy.sh` 在 full 预设构建后执行；该脚本先校验编译数据库覆盖全部待分析文件，缺条目直接失败。CI 另对跟踪的 `.sh` 文件执行 `bash -n` 语法检查，工作流 YAML 使用 python3-yaml 解析。**待 CI 配合**：`.github/workflows/ci.yml` 应改用 full 预设或等价的 proto+infrastructure 编译库，使 CI 与本机 static analysis 覆盖同一文件集（由 ci-cd 分支负责，本分支只提供 full 预设与脚本）。
+
+## launcher（Rust）工具链
+
+`launcher/` 是 W1 新增的 Rust workspace（`core`/`backend`/`cli`，见 [launcher 模块文档](../modules/launcher.md)），
+用于外层运维/桌面启动器核心。它独立于 C++/Python/Node 构建，当前**不参与**
+`./scripts/check-toolchain.sh` 统一检查。
+
+- 版本固定方式：由 [`launcher/rust-toolchain.toml`](../../launcher/rust-toolchain.toml) 声明
+  `channel = "stable"`、`profile = "minimal"`、`components = ["rustfmt", "clippy"]`。**stable 是通道
+  家族，不是精确版本**：本文记录当前实际解析的 **rustc/cargo 1.99.1**（2026-10-13 构建，对应
+  stable 2026-10-15 发布）；升级 Rust 需同时更新本文记录的版本与 CI 固定版本（CI 接入属后续任务），
+  `launcher/rust-toolchain.toml` 的注释也要求与本文一起更新。不要把本机绝对路径写入仓库配置。
+- 首次准备开发机：
+
+```bash
+rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+cd launcher && cargo --version   # 期望 cargo 1.99.1（以本文记录的当前实际版本为准）
+```
+
+- 检查命令（在 `launcher/` 下运行，也可用 `--manifest-path launcher/Cargo.toml` 从仓库根调用；
+  第三方 crate 版本由 `launcher/Cargo.lock` 固定，检查带 `--locked`）：
+
+```bash
+cd launcher
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+- 仓库提供封装脚本 [`scripts/quality/check-launcher.sh`](../../scripts/quality/check-launcher.sh)，
+  依次执行上述三项并在缺 `cargo` 时明确失败；也可从仓库根直接运行该脚本。W1 集成验收已在 macOS
+  arm64 开发机运行上述检查并通过；Linux 目标与 Windows 目标未编译验证（Windows 不在 W1 支持范围）。
+- **本阶段未接入统一检查与 CI**：`./scripts/check-toolchain.sh` 与 `.github/workflows/ci.yml` 目前都没有
+  Rust 安装/检查步骤，launcher 的检查必须单独运行；接入统一检查/CI 属于后续发布阶段（L5）任务。不得声称
+  统一检查已覆盖 launcher，也不得仅凭 C++/Python/Node 检查通过宣布 Rust 侧通过。
+- 测试约束：launcher 测试使用 `tempfile` 与注入环境，不访问网络、真实 Docker 或本机绝对数据目录；
+  Rust 工具链只用于开发/CI，不进入产品安装包。
 
 ## 统一检查
 

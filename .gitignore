@@ -70,3 +70,7 @@ cookies.json
 deploy/target.env
 deploy/target/*
 !deploy/target/README.md
+
+# ---- launcher（Rust）----
+launcher/target/
+launcher/**/target/

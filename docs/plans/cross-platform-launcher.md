@@ -1,9 +1,9 @@
 # 跨平台启动器与可安装应用实施方案
 
-> 状态：提案，未实施；不替代现有架构、模块文档或公共契约。
+> 状态：部分实施：W1 启动器核心（2026-11-08，`feat/cross-platform-launcher`）；不替代现有架构、模块文档或公共契约。L0–L5 其余阶段未完成，设计目标仍非验收结论。
 > 调研日期：2026-11-08；代码基点：`5366d094`。
-> 方案分支：`docs/cross-platform-launcher-plan`。
-> 本次仅新增本文，不修改代码、依赖、配置、API、数据库或既有文档。
+> 方案分支：`docs/cross-platform-launcher-plan`；实施分支：`feat/cross-platform-launcher`。
+> W1 任务拆分见 [cross-platform-launcher-tasks.md](cross-platform-launcher-tasks.md)；模块实现边界与数据目录/状态机/CLI 契约见 [launcher 模块文档](../modules/launcher.md)。§12“本次交付边界”记录的是提案提交当时的状态，W1 的落地与未实现清单以任务拆分文档和模块文档为准。
 
 ## 1. 推荐决策
 

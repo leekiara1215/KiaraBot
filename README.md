@@ -73,6 +73,35 @@ npm --prefix panel run lint && npm --prefix panel test && npm --prefix panel run
 
 完整质量门禁与 CI 说明见 [`docs/spec/ci-gates.md`](docs/spec/ci-gates.md)。
 
+### A2. 启动器开发（W1，非产品安装入口）
+
+`launcher/` 是 Rust workspace（`core`/`backend`/`cli`）的外层运维/桌面启动器核心，负责环境诊断、
+安装状态机、发布资源校验与生命周期后端。W1 交付核心与只读 CLI（`version`/`doctor`/`status`/
+`install --dry-run`），在 macOS arm64 本机验证；**没有 Tauri 桌面壳、安装包、真实 Compose 安装或
+Native 后端**，不能作为产品安装入口；产品目标见
+[`docs/plans/cross-platform-launcher.md`](docs/plans/cross-platform-launcher.md)，模块边界见
+[`docs/modules/launcher.md`](docs/modules/launcher.md)。
+
+工具链使用 Rust stable 通道（`launcher/rust-toolchain.toml` 声明 `channel = "stable"`，当前实际解析
+rustc/cargo 1.99.1，含 rustfmt/clippy），安装与说明见
+[`docs/spec/toolchain.md`](docs/spec/toolchain.md)。准备工具链后在 `launcher/` 下运行：
+
+```bash
+cd launcher
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+
+# 或在仓库根运行封装脚本
+./scripts/quality/check-launcher.sh
+```
+
+CLI 提供 `version`、`doctor`、`status`、`install --dry-run` 与 `--json` 稳定输出；`install` 不带
+`--dry-run` 或指定 `--backend native` 会返回 `backend_not_implemented`，不会安装任何东西。
+`scripts/quality/check-launcher.sh` 已随 W1 提供；本阶段没有把 launcher 接入
+`./scripts/check-toolchain.sh` 或 CI，也不要把 dry-run 计划写成真实产品安装步骤。W1 的编译与测试
+只在 macOS arm64 开发机验证，Windows 未编译验证（本阶段不支持 Windows 安装）。
+
 ### B. 本机单机演示（reference 轨道：真实 NoneBot + C++ Core + SDK 处理器 + 可选 Panel）
 
 该轨道用于快速验证消息闭环，不需要真实 QQ、PostgreSQL 或六服务，不用于生产部署。
@@ -157,6 +186,7 @@ plugins/        本地示例插件
 infrastructure/ PostgreSQL schema/UoW/迁移与 SQLite store 实现
 tests/          跨进程/真实链路端到端测试
 deploy/         Docker Compose/Dockerfile/部署模板
+launcher/       Rust 外层运维/桌面启动器核心（W1 部分实施；不是产品安装入口）
 docs/           架构、模块与工程规范（唯一文档树）
 scripts/        本地运行、质量门禁、部署与运维脚本
 ```
@@ -164,7 +194,7 @@ scripts/        本地运行、质量门禁、部署与运维脚本
 ## 文档索引
 
 - 架构设计：`docs/architecture.md`
-- 模块设计：`docs/modules/{identity,core-runtime,model,scheduler,host,control-api,control-panel,plugin-sdk,nonebot-adapter,infrastructure}.md`
+- 模块设计：`docs/modules/{identity,core-runtime,model,scheduler,host,control-api,control-panel,plugin-sdk,nonebot-adapter,infrastructure,launcher}.md`
 - 工程规范：`docs/spec/{coding-standard,boundaries,toolchain,ci-gates,task-workflow}.md`
 
 ## 许可证

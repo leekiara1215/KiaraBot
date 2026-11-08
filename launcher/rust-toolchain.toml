@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned channel family. The exact released compiler is recorded in
+# docs/spec/toolchain.md and must be updated together with this file.
+channel = "stable"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

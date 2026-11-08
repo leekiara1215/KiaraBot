@@ -1,0 +1,19 @@
+[package]
+name = "kiarabot-launcher-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "KiaraBot launcher core: platform detection, install state, resource verification and diagnostics"
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+getrandom = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -36,6 +36,7 @@ KiaraBot 是面向 QQ 的可扩展机器人平台。核心思路是把平台接�
 | 插件/SDK | `sdk/python/`、`plugins/` | 进程外插件与 PluginSDK | 只经 PluginBridge/SDK 接入 |
 | 控制面 | `control/api/`、`panel/` | REST/WS 服务与浏览器客户端 | 面板只经 Control API |
 | 运维 | `deploy/`、`scripts/` | 构建、启动、迁移、备份、健康检查 | 不绕过 API 改业务数据 |
+| 外层运维/启动器 | `launcher/`（Rust workspace，W1 部分实施） | 环境诊断、安装状态机、发布资源校验、外层生命周期编排（委托 Compose/Native 后端） | 不写业务库、不取代六服务、不做插件第二 supervisor、不代理业务权限 |
 
 允许的依赖方向（箭头表示“被依赖”）：
 
@@ -50,6 +51,8 @@ control/api       ← panel
 禁止的依赖：Core 导入 NoneBot2/NapCat/模型厂商 SDK/浏览器代码；插件访问 OneBot、数据库连接或 Core 内部类；面板访问 C++ 源、数据库或平台端；基础设施实现业务规则；适配器携带插件业务逻辑；在多个模块复制同一类型。依赖检查入口是 `scripts/quality/check-boundaries.py`，规则全文见 [开发边界与协作规则](spec/boundaries.md)。基础设施端口（消息总线、模型 Provider、会话/用户/权限存储、调度器、审计等）定义在 `core/include/kiarabot/core/ports/target/`，由 `infrastructure/` 提供可替换实现；文件存储目前无生产消费方，不据此扩建文件功能。
 
 `core/` 是领域/应用/端口代码库，**不等于单一进程**：六个平台进程分别由 `core/app/{identity,runtime,scheduler,model,host}_main.cpp` 与 `control/api/app/main.cpp` 组合根装配。历史一体入口隔离在 `core/reference/`，只用于 reference 构建，不链接进目标服务。
+
+**外层运维与桌面启动器（规划 / 部分实施）**：`launcher/` 是新增的外层运维/桌面模块，不属于六服务业务面，也不替代 Control/Identity/Runtime。它负责环境检查与诊断、安装状态机（`install-state.json` schema v1）、发布资源清单校验（路径安全/大小/SHA-256/符号链接拒绝）、单实例互斥，并把安装/启停动作委托给可插拔后端（先 Compose，后 Native）；不写业务库、不保存口令/密钥、不做插件第二 supervisor、不代理业务权限、不按进程名/端口杀进程。桌面拓扑（Tauri 2 壳 + Compose/Native 后端 + 本机同源网关 + 私有 PostgreSQL）目前仍是设计目标：本机网关只托管静态文件与代理、不缓存权限也不写业务数据；W1 只交付启动器核心（Rust workspace，含只读检查、安装状态机、资源校验与 dry-run 计划），Tauri 壳、本机 HTTPS 网关与 WebView 信任、三平台安装包、NativeBackend 与真实 Compose 安装均未实现，不得描述为可用。详见 [启动器模块文档](modules/launcher.md) 与[跨平台启动器与可安装应用实施方案](plans/cross-platform-launcher.md)。
 
 ## 3. 六服务与进程/部署单元
 
@@ -196,5 +199,6 @@ control/api       ← panel
 | Plugin SDK | [plugin-sdk.md](modules/plugin-sdk.md) | Python SDK、PluginBridge、ACK/租约、storage/task/model streaming |
 | NoneBot Adapter | [nonebot-adapter.md](modules/nonebot-adapter.md) | OneBot V11 映射、Action 执行、fence/重连、平台错误 |
 | Infrastructure | [infrastructure.md](modules/infrastructure.md) | PG schema/UoW/初始化、SQLite、TLS/加密、迁移与语义 |
+| 启动器（外层运维） | [launcher.md](modules/launcher.md) | 环境诊断、安装状态机、资源校验、实例锁、CLI/错误码（W1 部分实施） |
 
 工程规范见 [开发边界](spec/boundaries.md)、[工具链](spec/toolchain.md)、[C++ 编码规范](spec/coding-standard.md)、[CI 与门禁](spec/ci-gates.md)、[任务与文档同步流程](spec/task-workflow.md)。契约与 API 的唯一来源是 `proto/` 与 `api/`；模块文档与本文冲突时，以契约为准并向维护者报告。

@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "release_version": "0.1.0-example",
+  "platform": {
+    "os": "macos",
+    "arch": "aarch64"
+  },
+  "files": [
+    {
+      "path": "bin/kiarabot-launcher-example",
+      "size": 17,
+      "sha256": "306c6ca7407560340797866e077e053627ad409277d1b9da58106fce4cf717cb",
+      "executable": true
+    },
+    {
+      "path": "share/example/NOTICE.txt",
+      "size": 34,
+      "sha256": "b042ca256731a55753cdc43bd2ddd80250af595772fe90404d28315a41ad11ea",
+      "executable": false
+    },
+    {
+      "path": "share/panel/index.html",
+      "size": 38,
+      "sha256": "8f25b392ff0edfc02792dae8aa41d53330c0afcc1ee7e2074050ad4298ac53b8",
+      "executable": false
+    }
+  ]
+}
