@@ -1071,8 +1071,9 @@ cargo test --workspace
   8445/18445/55434，已清理，实际端口以 `data/desktop/config/endpoints.json` 为准）；实例 CA 已
   导入本机 login keychain；admin 密码文件为 `data/desktop/secrets/admin-password`（0600）。
 - **NapCat**：容器运行、WebUI `http://127.0.0.1:6099/webui/`、状态 `awaiting_user_login`（待用户
-  扫码，脚本不代扫）；**真实 QQ 未验证**。
-- **未运行/未验收**：真实 QQ 消息闭环、三平台、安装包/签名/公证、证书轮换、升级/备份/卸载、
+  扫码，脚本不代扫）；**真实 QQ 单账号/单会话已于 2026-11-09 验证**（见 §14.7）；三平台与 L2-09 矩阵未验证。
+- **已验证（2026-11-09）**：真实 QQ 单账号/单会话消息闭环（用户扫码登录 self_id=3461773261，入站→回复；见 §14.7）。
+- **未运行/未验收**：三平台真实 QQ、L2-09 完整矩阵、安装包/签名/公证、证书轮换、升级/备份/卸载、
   真实 Compose 安装启停；这些仍归 L0/L1/L2/L3/L4/L5（§14.6）。
 - **Lead 最终复跑**：幂等 e2e rc=0、desktop pytest 148 passed / 4 skipped、全量 `cmake --build`
   通过。
@@ -1089,7 +1090,7 @@ cargo test --workspace
 > 为不改动既有章节编号，本章作为实施记录附录放在文末；§9.0.1 与 §13.4 交叉引用本章。
 >
 > **不构成整体验收**：L1/L2/L3 中只有部分子集被 W2/W3 trial 覆盖（§14.5），**没有任何 L 任务
-> 因本章改为“已完成”**；L0/L4/L5 全部保持“待开始”。真实 QQ 未验证、无安装包/签名、无三平台、
+> 因本章改为“已完成”**；L0/L4/L5 全部保持“待开始”。真实 QQ 单账号/单会话已验证（2026-11-09）、无安装包/签名、无三平台、
 > 无 Compose 真实安装、无证书轮换/升级/备份/卸载。
 
 ### 14.1 W2/W3 任务表
@@ -1097,11 +1098,11 @@ cargo test --workspace
 | ID | 目标 | 状态 | 证据（2026-11-08） | 剩余缺口 / 归属 |
 | --- | --- | --- | --- | --- |
 | W2-01 | Native 目标栈第一层：`scripts/desktop/` 安装引擎（目录/证书/私有 PG/四库/离线身份 bootstrap/五服务配置）、最小 supervisor、同源 HTTPS 网关、CLI（`install`/`start`/`stop`/`status`/`doctor`/`gateway`/`smoke`/`publish-configs`） | 已完成 | [`scripts/desktop/README.md`](../../scripts/desktop/README.md)；默认 `https://localhost:8443`（默认 8443/18443，实际以 `config/endpoints.json` 为准）面板可登录；admin 密码 `data/desktop/secrets/admin-password`（0600）；`kiarabot.py smoke` 通过 | 不含 Host 进程、Tauri 壳、安装包；Compose 后端未验证（L1） |
-| W2-02 | NapCat/QQ 业务闭环调研与组件：`scripts/desktop/{messaging,adapter,plugin,host,napcat}.py` + 缺口报告 | 已完成 | [`desktop-messaging-gaps.md`](desktop-messaging-gaps.md) §11（fake OneBot 闭环 exit 0、逐项真实联调记录）；定位 G1/G2/G3/G5/G6 等 | 业务闭环依赖 W3 修复；真实 QQ 未验证（L2-09） |
+| W2-02 | NapCat/QQ 业务闭环调研与组件：`scripts/desktop/{messaging,adapter,plugin,host,napcat}.py` + 缺口报告 | 已完成 | [`desktop-messaging-gaps.md`](desktop-messaging-gaps.md) §11（fake OneBot 闭环 exit 0、逐项真实联调记录）；定位 G1/G2/G3/G5/G6 等 | 业务闭环依赖 W3 修复；真实 QQ 单账号/单会话已验证（2026-11-09，见 §14.7），L2-09 完整矩阵未验证 |
 | W2-03 | 技术方案与实施记录：`docs/plans/desktop-trial-wave2.md` | 已完成 | 文档已落盘，含 §1 事实、§3 Native 先行理由、§4 里程碑、§5 事实 | 最终文档收口由 W3-05 文档任务覆盖 |
-| W2-04 | Lead 集成、真实验收与修复 | 已完成 | 本章 §14.3、§13.4 的证据；W3 缺口修复详情见 §14.4 | 真实 QQ 扫码验证待用户 |
+| W2-04 | Lead 集成、真实验收与修复 | 已完成 | 本章 §14.3、§13.4 的证据；W3 缺口修复详情见 §14.4 | 真实 QQ 单账号/单会话已验证（2026-11-09） |
 | W3-01 | G1 离线精确身份授权工具（`kiarabot-identity-bootstrap --assignments FILE`）+ G2 Control 首绑 `expected_version` 语义修复 | 已完成 | [`core/app/identity_bootstrap_main.cpp`](../../core/app/identity_bootstrap_main.cpp)（assignments 模式）；`control/api/src/target/owner_gateway/accounts.cpp` 首绑转发、Runtime 做 CAS 决策；C++ targeted ctest 见 §13.4 | 在线子资源授权 API 仍缺（G1 在线路径）；target 契约状态翻转未做 |
-| W3-02 | 全链路 provision/chain + fake OneBot 真栈闭环：[`provision.py`](../../scripts/desktop/provision.py)、[`chain.py`](../../scripts/desktop/chain.py)、[`e2e_real_stack.py`](../../scripts/desktop/tests/e2e_real_stack.py) | 已完成 | `e2e_real_stack.py --fresh` rc=0（≈53s）；幂等复跑 rc=0（≈45s）；`--adapter-only` rc=0；Lead 独立复跑幂等 e2e 也 exit 0（reply_text=收到：hello-desktop-w3-1、plugin credential `state=BOOTSTRAP_DELIVERY_DELIVERED`、adapter readiness `READY`、资源 `reused=true`）；desktop 单测最新 148 passed / 4 skipped（此前 75/6 快照保留，见 §13.4） | 真实 QQ；G5/G6/G8 未修；试运行/换号/失效 Token 矩阵未验（L2-09）；e2e 孤儿进程清理见 W3-07 |
+| W3-02 | 全链路 provision/chain + fake OneBot 真栈闭环：[`provision.py`](../../scripts/desktop/provision.py)、[`chain.py`](../../scripts/desktop/chain.py)、[`e2e_real_stack.py`](../../scripts/desktop/tests/e2e_real_stack.py) | 已完成 | `e2e_real_stack.py --fresh` rc=0（≈53s）；幂等复跑 rc=0（≈45s）；`--adapter-only` rc=0；Lead 独立复跑幂等 e2e 也 exit 0（reply_text=收到：hello-desktop-w3-1、plugin credential `state=BOOTSTRAP_DELIVERY_DELIVERED`、adapter readiness `READY`、资源 `reused=true`）；desktop 单测最新 148 passed / 4 skipped（此前 75/6 快照保留，见 §13.4） | 真实 QQ 单账号/单会话已验证（2026-11-09）；G5/G6/G8 未修；试运行/换号/失效 Token 矩阵未验（L2-09）；e2e 孤儿进程清理见 W3-07 |
 | W3-03 | Control plugin create-with-recipient 的 report 复用创建命令委托 | 已完成 | `control/api/src/target/owner_gateway/bootstrap.cpp` 移除 report 重新委托；e2e 中 plugin bootstrap delivery `state=BOOTSTRAP_DELIVERY_DELIVERED`、receipt/GET 复核一致 | 无（plugin delivery 已闭环） |
 | W3-04 | Runtime plugin report instance 授权失败时按 `CreateInstance` 方法策略回退安装级授权 | 已完成 | `core/src/application/target/runtime_resources/bootstrap.cpp`；首次 authorize 失败按创建命令方法策略复核 delegated 权限/scope；adapter 分支、sink/CAS/明文擦除语义不变 | Host 托管路径（G5/G9）仍未闭环 |
 | W3-05 | 文档收口（launcher 模块、README、`desktop-trial-wave2.md` 等，另一文档任务） | 已完成 | 对应文档任务与 W3 记录收口完成（以工作区文档为准） | 无（后续文档改动按常规同步规则） |
@@ -1154,7 +1155,7 @@ L1 的 Compose 故障矩阵、L2 的三平台真实 QQ、L3 的安装包/资源�
 
 **未验证（不得暗示已具备）**
 
-- 真实 QQ 扫码后的消息闭环（需用户完成登录；脚本不代扫、不自动外发）；换号、失效 Token、
+- 真实 QQ 三平台与 L2-09 完整矩阵（换号、失效 Token、丢 ACK、断线重启）；单账号/单会话本机验证已通过（§14.7）；
   sink report/ACK 丢失、Adapter/NapCat 断线重启矩阵（L2-09）。
 - 三平台（Windows/Linux 任一）、安装包/签名/公证、PATH 隔离、Tauri 壳与系统信任导入（L0/L3/L4/L5）。
 - 真实 Compose 安装/启停、故障与恢复矩阵（L1）；证书轮换/续期、升级/回滚、备份/恢复、卸载
@@ -1228,3 +1229,15 @@ L1 的 Compose 故障矩阵、L2 的三平台真实 QQ、L3 的安装包/资源�
 
 **维护规则**：本章只记录 W2/W3 trial 事实；任何 L 任务开始前仍按 §1.4、§10.3 重新冻结允许文件、
 版本与验收命令。本次回填只改本文，不 commit；W2/W3 代码变更的提交由 Lead 决定。
+
+### 14.7 真实 QQ 验证补记（2026-11-09）
+
+- 用户在 NapCat WebUI 扫码登录真实 QQ（`self_id=3461773261`，昵称 `Mirai`）；`qq_online=true`、
+  `onebot_authenticated=true`。
+- `provision.py provision --platform-account-id 3461773261` 经 Control API 创建真实 qq 账号、插件安装/
+  外部实例与固定 recipient 凭据交付（`BOOTSTRAP_DELIVERY_DELIVERED`）；`chain.py up --source napcat`
+  启动真实 adapter（readiness `READY`）与外部插件。
+- 用户从另一 QQ 账号/会话发送消息后：插件执行 reply，adapter 经 OneBot 成功发出回复。证据：
+  adapter outbox `acked`、action `1faa6e75-0ffd-555c-b2a3-b7fa668a735e` 为 terminal、
+  `own_messages.message_id=270851872`（conversation 346679447）。
+- 边界：仅本机 macOS arm64、单账号/单会话；换号、失效 Token、丢 ACK、断线重启与三平台验收仍未验证。

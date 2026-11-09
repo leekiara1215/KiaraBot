@@ -7,13 +7,12 @@
 > 方案文档，L0–L5 任务编号与状态仍由任务文档维护。
 >
 > **状态**：已完成（W3 收口，2026-11-08，分支 `feat/cross-platform-launcher`，基点 `8c0c6216`；
-> 例外：真实 QQ 扫码/回复**未验证**，见下文）。
+> 2026-11-09 真实 QQ 单账号/单会话扫码登录与消息回复已验证；三平台/L2-09 矩阵未验证，见下文）。
 > W2 桌面原生试用栈（`scripts/desktop/`：安装引擎 / supervisor / 同源 HTTPS 网关 / CLI）与 W3 业务闭环
 > （账号 / 绑定 / 凭据交付 / Adapter / externally-managed 插件 / NapCat 接入）已由 Lead 在本机
 > macOS arm64 真实验收，W3 C++ 修复（Control 首绑版本语义 G2、离线 assignment 工具 G1、插件
 > bootstrap report 复用与 Runtime 回退）已在工作区落地并通过 targeted CTest 与 E2E。本文 §4.1–§4.7、
-> §7、§8 已按最终事实回填；**唯一未验证项是真实 QQ**：用户扫码尚未完成，NapCat 状态为
-> `awaiting_user_login`，不得写成已验证（§4.5、§7.2）。§1.3 保留写作时点事实快照；§5/§6 中仍标
+> §7、§8 已按最终事实回填；**真实 QQ 已于 2026-11-09 由用户扫码完成单账号/单会话验证**（证据见 §7.3）；其余未验证项：三平台、L2-09 完整矩阵（换号/失效 Token/丢 ACK/断线重启），见 §4.5、§7.2。§1.3 保留写作时点事实快照；§5/§6 中仍标
 > “待冻结/待验证”的表述以 §4.7、§7 的最终事实为准。
 >
 > **唯一设计来源**：[方案文档](cross-platform-launcher.md)（563 行，2026-11-08 提案，设计基点
@@ -236,7 +235,7 @@ L0–L2 作为可试用版本，再以 L3–L5 达到三平台原生安装目标
 | M1 | 安装引擎：目录/证书/私有 PG/四库/身份 bootstrap/基础五服务配置 | `scripts/desktop/{layout,state,config,pki,postgres,identity,install}.py` | 本机构建产物、空 `data/desktop` | 可重复安装的 `data/desktop`、`install-state.json`（schema v1, `native`） | install/status 命令 + launcher status 兼容读取 | 已验证 |
 | M2 | supervisor + 同源网关 + 面板访问 | `scripts/desktop/{services,supervisor,gateway}.py`、`kiarabot.py start/stop/status` | M1 产物、`panel/dist`、实例 CA | 五服务真实 readiness、`https://localhost:<gateway>` 面板、停止无残留 | start/status/stop + smoke 登录（已验证） | 已验证 |
 | M3 | 账号/绑定/凭据交付/Adapter/插件闭环 | `scripts/desktop/{messaging,adapter,plugin,provision,chain}.py`、`docs/plans/desktop-messaging-gaps.md` | M2 栈、fake OneBot、Control API | 账号、adapter binding、bootstrap 凭据文件、Adapter ready、插件启用、fake OneBot 闭环 | `e2e_real_stack.py` / `provision.py` / `chain.py`（已验证，fake OneBot 闭环） | 已验证 |
-| M4 | NapCat 容器 + 真实 QQ 扫码后回复 | `scripts/desktop/napcat.py` | M2/M3、colima/docker、NapCat 镜像 | WebUI 待扫码 → 用户登录 → Adapter 在线 → 指定会话收发 | `e2e_real_stack.py --napcat-setup`（已验证容器/WebUI 就绪）+ 用户扫码（**未验证**） | 待验证（真实 QQ 需用户扫码） |
+| M4 | NapCat 容器 + 真实 QQ 扫码后回复 | `scripts/desktop/napcat.py` | M2/M3、colima/docker、NapCat 镜像 | WebUI 登录 → Adapter 在线 → 指定会话收发 | `--napcat-setup` rc=0 + 用户扫码 + 真实入站→回复（**已验证 2026-11-09**：self_id 3461773261、message_id 270851872） | 已验证（单账号/单会话；L2-09 矩阵未验证） |
 | M5 | 收口：launcher CLI 兼容、文档、任务状态回填、最终证据 | 本文、`docs/modules/launcher.md`（试用版章节）、`README.md`（快速开始）、`docs/modules/control-api.md`（首绑语义） | M1–M4 证据 | 最终验收记录、文档同步、状态回填 | 见 §7 全表 | 已完成 |
 
 W2 任务映射：
@@ -439,13 +438,13 @@ colima profile + `mlikiowa/napcat-docker` 镜像 + 回环端口 6099/3001 + owne
 - Adapter 以该账号绑定/启动，在线后由用户指定测试会话完成一次真实回复；
 - 记录“WebUI 可访问 ≠ QQ 在线”“扫码由用户完成”的分层状态。
 
-**验收命令**（NapCat 容器 setup 已验证；真实 QQ 部分必须人工，**未验证**）：
+**验收命令**（NapCat 容器 setup 已验证；真实 QQ 扫码/回复已于 2026-11-09 人工完成并验证）：
 
 ```bash
 # 1) 容器与 WebUI 就绪，输出等待扫码状态；已验证（--napcat-setup rc=0，awaiting_user_login）
 python3 scripts/desktop/kiarabot.py napcat setup --data-dir data/desktop
 
-# 2) 扫码后读 self_id 并继续 provision/chain；待用户扫码后验证（未验证）
+# 2) 扫码后读 self_id 并继续 provision/chain（2026-11-09 已验证：self_id=3461773261）
 python3 scripts/desktop/kiarabot.py napcat login-info --data-dir data/desktop
 
 # 3) 人工步骤（不做自动化）：打开 WebUI → 输入密码 → 扫码 → 确认 QQ 在线
@@ -458,11 +457,11 @@ python3 scripts/desktop/kiarabot.py napcat login-info --data-dir data/desktop
 **证据位置**：`data/desktop/logs/napcat.log`（脱敏）、容器 inspect 摘要（不记录 token）、
 `get_login_info` 输出（`self_id` 可记录，QQ 密码/扫码材料不落盘）、指定会话回复截图/记录（由用户/Lead 保存）。
 
-**最终状态（2026-11-08）**：**待验证（真实 QQ 未验证）**。`e2e_real_stack.py --napcat-setup` rc=0，
+**最终状态（2026-11-09）**：**已验证（真实 QQ 单账号/单会话）**。`e2e_real_stack.py --napcat-setup` rc=0，
 容器已准备、WebUI `http://127.0.0.1:6099/webui/` 可用、WebUI 密码文件
-`data/napcat-qq/webui-password`（0600），状态 `awaiting_user_login`——**等待用户扫码，KiaraBot 不代扫、
-不保存 QQ 密码**；扫码后按 §7.2 步骤接真实号。当前会话检查时本机 colima/docker 未运行，扫码前需先启动。
-真实 QQ 消息只观测不外发。
+`data/napcat-qq/webui-password`（0600）。2026-11-09 用户完成扫码登录（self_id=3461773261，昵称 Mirai），
+按 §7.2 步骤接真实号；指定会话入站消息 → 插件回复 → adapter 经 OneBot 发送成功（message_id=270851872）。
+KiaraBot 不代扫码、不保存 QQ 密码；真实 QQ 消息只观测不外发。
 
 **未决项 / 风险**：NapCat 镜像 tag 漂移与许可证/分发限制（不捆绑，方案 §7.2；§6 R3）、Docker/colima
 不存在时的可操作诊断、真实 QQ 登录失效后的重新认证。
@@ -539,7 +538,7 @@ W3 在 W2 栈上补齐业务闭环所需的少量内部修复，**均无 `proto/
 边界/未实现：`adapter-bindings`/`plugin-state`/`instance bootstrap delivery` 等字段在
 `proto/tests/contract_status.json` 与 OpenAPI 中仍为 target `not_implemented`（未翻转）；Host-managed
 插件路径（G5）未补；Tauri 壳、安装包/签名/公证、证书轮换、备份/升级/卸载、Windows/Linux、CI 接入
-均未实现；Compose 后端真实安装仍属 L1；**真实 QQ 未验证**（§4.5）。
+均未实现；Compose 后端真实安装仍属 L1；**真实 QQ 单账号/单会话已验证（2026-11-09）**（§4.5）；三平台/L2-09 矩阵未验证。
 
 ## 5. 契约与安全
 
@@ -880,7 +879,7 @@ M4 另需 colima/docker 与用户 QQ 账号；Control/Identity/Runtime 的 targe
 | 3 | 五服务 readiness | probe 探测（§4.3） | 全部 `/health/ready` = HEALTHY | **已验证**：E2E start 以真实 probe 确认五服务 ready（非固定 sleep） | Lead 验收记录、`logs/` |
 | 4 | 同源网关 + 面板登录 | `curl --cacert … https://localhost:<gateway>/` + `POST /api/v1/auth/login` | 返回面板；登录成功；未认证稳定拒绝；WS Origin 正确 | **已验证**（smoke/E2E）：admin 登录与面板/健康/WS 通过；实际端口本机回退 +2（网关 8445） | 网关/Control 日志、Lead 记录 |
 | 5 | fake OneBot 消息闭环 | `e2e_real_stack.py` / `chain.py e2e`（§4.4） | 事件入站 → 插件回复 → Action 出站，可复跑；重试不重复外部调用 | **已验证**：fake 平台收到 `收到：hello-desktop-w3-1`，`replies=1`；plugin delivery DELIVERED | fake OneBot 输出、adapter/plugin 日志 |
-| 6 | 真实 QQ 扫码后回复 | `--napcat-setup` + 用户扫码 + 指定会话试运行（§4.5） | WebUI 待扫码 → 用户确认 QQ 在线 → Adapter 在线 → 指定会话收到回复 | **未验证**：容器/WebUI 就绪，`awaiting_user_login`，**需用户扫码**；KiaraBot 不代扫 | `data/napcat-qq/`、用户/Lead 记录 |
+| 6 | 真实 QQ 扫码后回复 | `--napcat-setup` + 用户扫码 + 指定会话试运行（§4.5） | WebUI 待扫码 → 用户确认 QQ 在线 → Adapter 在线 → 指定会话收到回复 | **已验证（2026-11-09）**：用户扫码登录 self_id=3461773261；指定会话入站 → 插件回复 → adapter OneBot 发送成功（message_id 270851872） | `data/napcat-qq/`、用户/Lead 记录 |
 | 7 | 停止无残留 | `kiarabot.py stop` + `lsof`/进程核对（§4.3） | 无本安装监听的端口、无归属子进程；不按名称杀进程 | **已验证**：E2E stop 按登记 pid 逆序回收；收口时 `status` 显示 running=false | supervisor 日志、`lsof`/`status` 输出 |
 | 8 | 数据目录可重复使用 | 重复 install/start/stop + launcher status（§4.2/§4.6） | 二次启动复用已有材料；不重新生成 install_id、不重置管理员 | **已验证**：幂等复跑 rc=0（约 44.6s），资源复用、不重复创建/授权 | launcher/E2E 输出 |
 | 9 | launcher 兼容读取 | `build/lt-lead/debug/kiarabot-launcher status --json --data-dir "$PWD/data/desktop"` | `installed=true`，状态通过 schema 校验 | **已验证**：rc=0、`installed=true`、`phase=complete`、11/11 步（§10 收口复跑） | launcher 输出 |
@@ -911,7 +910,7 @@ M4 另需 colima/docker 与用户 QQ 账号；Control/Identity/Runtime 的 targe
 | 2026-11-08 | 单元测试（文档收口复跑） | `.venv/bin/python -m pytest scripts/desktop/tests -q` | 0 | **148 passed, 4 skipped**（11.78s）；Lead W3 时点记录 75 OK/6 skip | 本文 §10 | 已验证 |
 | 2026-11-08 | W3 C++ targeted CTest（Lead 记录） | 见 §4.7 测试名 | 0 | control/runtime/identity 目标测试通过 | Lead 验收记录（构建目录不入库） | 已验证（来源 Lead） |
 | 2026-11-08 | launcher 兼容读取（文档收口复跑） | `build/lt-lead/debug/kiarabot-launcher status --json --data-dir "$PWD/data/desktop"` | 0 | `installed=true`、`phase=complete`、11/11 步、`backend=native`、`install_id=d1887ed4-…` | 本文 §10 | 已验证 |
-| 待用户 | 真实 QQ 扫码后回复 | `--napcat-setup` → 用户扫码 → `chain.py napcat` → `provision.py provision --platform-account-id <self_id>` → `chain.py up --source napcat` | — | 尚未扫码；WebUI 可访问不等于 QQ 在线，真实回复未验证 | `data/napcat-qq/`、用户记录 | **未验证** |
+| 2026-11-09 | 真实 QQ 扫码后回复 | `chain.py napcat` → `provision.py provision --platform-account-id 3461773261` → `chain.py up --source napcat` → 用户指定会话发消息 | 0(all) | self_id=3461773261(Mirai)；adapter READY；action `1faa6e75…` terminal、OneBot message_id=270851872；用户确认 QQ 内收到回复 | adapter outbox/actions sidecar、`data/desktop/logs/`、用户确认 | **已验证（单账号/单会话）** |
 
 ## 8. 交付物清单与状态表
 
@@ -927,7 +926,7 @@ M4 另需 colima/docker 与用户 QQ 账号；Control/Identity/Runtime 的 targe
 | `scripts/desktop/{services,supervisor,gateway}.py` | 运行编排 | W2-01 | 五服务启动/readiness/停止、同源 HTTPS 网关 | 已完成，已验证 |
 | `scripts/desktop/tests/` | 测试 | W2-01/W2-02 | 路径/权限、状态机、证书 SAN、PG 参数、配置生成、消息闭环测试 | 已完成；文档收口复跑 148 passed/4 skipped，另有 E2E |
 | `scripts/desktop/README.md` | 运维说明 | W2-01 | 试用版命令与数据目录说明 | 已完成（命令/端口/数据目录/W3 链路） |
-| `scripts/desktop/{messaging,adapter,plugin,napcat}.py`、`provision.py`、`chain.py` | 业务闭环 | W2-02/W3 | 账号/绑定/凭据交付/Adapter/插件/NapCat + 真栈链接编排 | 已完成，已验证（fake OneBot 闭环；真实 QQ 待扫码） |
+| `scripts/desktop/{messaging,adapter,plugin,napcat}.py`、`provision.py`、`chain.py` | 业务闭环 | W2-02/W3 | 账号/绑定/凭据交付/Adapter/插件/NapCat + 真栈链接编排 | 已完成，已验证（fake OneBot 闭环 + 2026-11-09 真实 QQ 单账号/单会话回复） |
 | `docs/plans/desktop-messaging-gaps.md` | 缺口报告 | W2-02 | Control API/契约/实现状态的逐项缺口与最小补齐任务 | 已完成（W3 修复后仍保留；未翻转契约状态） |
 | `docs/modules/launcher.md` 新增“桌面原生试用版”章节 | 文档 | W3-05 | 数据目录、命令、端口、网关/CA、边界、已验证/未验证 | 已完成 |
 | `README.md` 试用版启动小节 | 文档 | W3-05 | 启动/停止/数据目录/边界/扫码步骤 | 已完成 |
@@ -1028,7 +1027,7 @@ git status --short
 - W3-02 `e2e_real_stack.py --fresh` 与 W3 targeted CTest 未在文档收口时复跑：`--fresh` 会删除/重建
   `data/desktop`（Lead 验收的受控破坏性入口），本机验收实例保留给用户扫码；C++ 全量重建耗时，且
   Lead 已记录 targeted CTest 通过（§4.7/§7.3）。上述结果均标注“Lead 记录”，不冒充本文复跑；
-- 真实 QQ 扫码/回复未验证：必须由用户完成扫码（§4.5/§7.2），本批不宣称通过；
+- 真实 QQ 单账号/单会话已于 2026-11-09 由用户扫码完成入站→回复验证（§4.5/§7.3）；三平台/L2-09 矩阵仍未验证，不得据此宣称整体通过；
 - p14 原生栈夹具未复跑：属既有基线（§1.3），本批验收以 `scripts/desktop` 自己的 E2E 为准。
 
 ### 10.2 初稿自检记录（写作时点快照，2026-11-08）
@@ -1062,3 +1061,15 @@ git status --short
 - 本机资源（构建产物，不入库）：`build/full-locked/bin/`、`build/pg-16.4-install/bin/`、
   `build/openssl-3.5.0-install/bin/`、`build/full-locked/infrastructure/postgres/kiarabot-pg-initialize`、
   `build/lt-lead/debug/kiarabot-launcher`、`panel/dist/`。
+
+## 4.8 真实 QQ 验证补记（2026-11-09）
+
+- 用户在 NapCat WebUI 完成扫码登录：真实 QQ `self_id=3461773261`，昵称 `Mirai`，`qq_online=true`、
+  `onebot_authenticated=true`。
+- `provision.py provision --platform-account-id 3461773261` 经 Control API 创建真实 QQ 账号、插件安装/
+  外部实例与固定 recipient 凭据交付（`BOOTSTRAP_DELIVERY_DELIVERED`），`chain.py up --source napcat`
+  启动真实 adapter（readiness `READY`，platform/authorization/core 均 `HEALTHY`）与 external plugin。
+- 用户从另一 QQ 账号/会话发送一条消息后：插件执行 reply，adapter 通过 OneBot 成功发出回复；
+  证据：adapter outbox `acked`、action `1faa6e75-0ffd-555c-b2a3-b7fa668a735e` 为 terminal、
+  `own_messages.message_id=270851872`（conversation 346679447）。
+- 边界：仅本机 macOS arm64、单账号/单会话；换号、失效 Token、丢 ACK、断线重启与三平台验收仍未验证。

@@ -202,7 +202,7 @@ python3 scripts/desktop/kiarabot.py smoke
 秘密、日志与 `install-state.json`；该状态文档沿用 W1 Rust launcher 的 schema v1，可用
 `build/lt-lead/debug/kiarabot-launcher status --json --data-dir "$PWD/data/desktop"` 只读校验。
 
-**NapCat / 真实 QQ（人工步骤，当前未验证）**：
+**NapCat / 真实 QQ（人工步骤；本机单账号/单会话已验证，2026-11-09）**：
 
 ```bash
 # 准备 NapCat 容器与 WebUI（需本机 colima/docker 已启动），打印 WebUI URL 与密码文件
@@ -214,12 +214,11 @@ python3 scripts/desktop/provision.py provision --platform-account-id <self_id> -
 python3 scripts/desktop/chain.py up --source napcat --data-dir data/desktop
 ```
 
-KiaraBot **不代扫码、不保存 QQ 密码**；“WebUI 可访问”不等于“QQ 在线”，真实 QQ 回复尚未验证。
+KiaraBot **不代扫码、不保存 QQ 密码**；“WebUI 可访问”不等于“QQ 在线”。2026-11-09 本机真实 QQ 已验证（单账号/单会话）：用户扫码登录 self_id=3461773261（昵称 Mirai），指定会话入站消息 → local-reply 插件 → adapter 通过 OneBot 成功发送回复（action `1faa6e75…` terminal，OneBot message_id=270851872，会话 346679447）；三平台与 L2-09 完整矩阵（换号/失效 Token/丢 ACK/断线重启）仍未验证。
 
 **本批已验证/未实现边界**：已验证 `install`/`start`/`status`/`stop`/`doctor`/`smoke`、同源网关与
 admin 登录、fake OneBot 全链路（adapter → Runtime → external plugin → Action → fake 平台，回复
-`收到：hello-desktop-w3-1`）、`install-state.json` 与 W1 launcher 兼容读取；**未验证**真实 QQ 扫码与
-真实回复；**未实现** Tauri 壳、`.app`/安装包/签名/公证、证书轮换（叶证书 30 天）、备份/升级/卸载、
+`收到：hello-desktop-w3-1`）、`install-state.json` 与 W1 launcher 兼容读取；**已验证（2026-11-09，单账号/单会话）**真实 QQ 扫码登录与消息回复（见上）；**未实现** Tauri 壳、`.app`/安装包/签名/公证、证书轮换（叶证书 30 天）、备份/升级/卸载、
 Windows/Linux、Host-managed 插件路径；Compose 后端真实安装仍属 L1。详见
 [`docs/plans/desktop-trial-wave2.md`](docs/plans/desktop-trial-wave2.md)。
 

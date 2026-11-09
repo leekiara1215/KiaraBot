@@ -5,7 +5,7 @@
 > **W1 部分实施（2026-11-08，`feat/cross-platform-launcher`）**——只交付启动器核心（Rust workspace）
 > 与本文档；Tauri 桌面壳、安装包、真实 Compose 安装以及 Native 后端均未实现。另：本机 macOS arm64
 > 已交付 **W2/W3 桌面原生试用版（`scripts/desktop/`，Python 实现）**，其边界与证据见 §15；真实 QQ
-> 仍未验证。完整产品目标与
+> 单账号/单会话已于 2026-11-09 由用户扫码完成入站→回复验证（三平台与 L2-09 矩阵未验证）。完整产品目标与
 > 阶段划分以[跨平台启动器与可安装应用实施方案](../plans/cross-platform-launcher.md)为唯一设计来源，
 > 可执行任务拆分见[任务拆分文档](../plans/cross-platform-launcher-tasks.md)。本文只登记已冻结的
 > 接口契约与当前实现边界；实现细节以 `launcher/` 代码为准，不得把本文或实施方案中的设计目标
@@ -430,7 +430,8 @@ cargo test --workspace --locked
 ## 15 桌面原生试用版（scripts/desktop，W2/W3，2026-11-08）
 
 > **状态**：本机 macOS arm64 原生试用栈（W2 安装/编排/网关 + W3 业务闭环）已由 Lead 真实验收；
-> **真实 QQ 未验证**（NapCat 容器就绪、`awaiting_user_login`，需用户扫码，KiaraBot 不代扫）。
+> **真实 QQ 单账号/单会话已验证（2026-11-09）**：用户扫码登录后，指定会话入站消息 → 插件回复 →
+> adapter OneBot 发送成功（OneBot message_id=270851872）；三平台与 L2-09 完整矩阵未验证，KiaraBot 不代扫码。
 > 本节记录试用版与 W1 Rust launcher 的关系和最终事实；完整技术方案、里程碑与证据见
 > [desktop-trial-wave2.md](../plans/desktop-trial-wave2.md)、运维命令见
 > [scripts/desktop/README.md](../../scripts/desktop/README.md)。
@@ -540,7 +541,7 @@ data/desktop/
   4. `python3 scripts/desktop/provision.py provision --platform-account-id <self_id> --data-dir data/desktop`；
   5. `python3 scripts/desktop/chain.py up --source napcat --data-dir data/desktop`；
   6. 用户指定测试会话后只观测收发，不自动外发消息。
-  **真实 QQ 尚未扫码/未验证**；“WebUI HTTP 200”不等于 QQ 在线或可用。
+  **真实 QQ 单账号/单会话已验证（2026-11-09）**（见 §15.5 证据）；“WebUI HTTP 200”不等于 QQ 在线。
 
 ### 15.6 已验证 / 未验证 / 未实现
 
@@ -557,7 +558,10 @@ data/desktop/
 - 文档收口时本地复跑：`.venv/bin/python -m pytest scripts/desktop/tests -q` → **148 passed, 4 skipped**
   （11.78s）；launcher 兼容读取 rc=0（见 §15.3）。
 
-**未验证**：真实 QQ 扫码与真实消息回复（需用户人工扫码；只观测不外发）；Windows/Linux 平台。
+**已验证（2026-11-09，单账号/单会话）**：真实 QQ 扫码登录 self_id=3461773261（Mirai），指定会话入站
+消息 → local-reply 插件 → adapter 经 OneBot 发送成功（action `1faa6e75…` terminal，message_id=270851872）。
+
+**未验证**：三平台真实 QQ、L2-09 完整矩阵（换号/失效 Token/丢 ACK/断线重启）；Windows/Linux 平台。
 
 **未实现（不得当作可用）**：Tauri 壳/托盘/系统信任自动化、`.app`/安装包/签名/公证、证书轮换
 （30 天叶证书到期需重装/重生成）、备份/恢复/升级/卸载、Host-managed 插件路径（G5）、Windows/Linux、
