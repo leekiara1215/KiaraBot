@@ -1,6 +1,6 @@
 # 跨平台启动器与可安装应用实施方案
 
-> 状态：部分实施：W1 启动器核心 + W2/W3 macOS arm64 本机原生试用版（2026-11-08，`feat/cross-platform-launcher`）；不替代现有架构、模块文档或公共契约。L0/L4/L5 等仍待完成；真实 QQ 单账号/单会话已于 2026-11-09 验证，三平台与 L2-09 矩阵未验证，设计目标仍非验收结论。
+> 状态：部分实施：W1 启动器核心 + W2/W3 macOS arm64 本机原生试用版（2026-11-08）+ L0 桌面壳/同源/信任 PoC（2026-11-09，`feat/cross-platform-launcher`）；不替代现有架构、模块文档或公共契约。L0-06 签名/公证、L1/L2-09/L3/L4/L5 等仍待完成；真实 QQ 单账号/单会话已于 2026-11-09 验证，三平台与 L2-09 矩阵未验证，设计目标仍非验收结论。
 > 调研日期：2026-11-08；代码基点：`5366d094`。
 > 方案分支：`docs/cross-platform-launcher-plan`；实施分支：`feat/cross-platform-launcher`。
 > W1/W2/W3 任务与实施记录见 [cross-platform-launcher-tasks.md](cross-platform-launcher-tasks.md)（含 §14）；本机试用版方案与证据见 [desktop-trial-wave2.md](desktop-trial-wave2.md)；模块实现边界与数据目录/状态机/CLI 契约见 [launcher 模块文档](../modules/launcher.md)。真实 QQ 已由用户扫码完成单账号/单会话验证（2026-11-09）；§12“本次交付边界”记录的是提案提交当时的状态，落地与未实现清单以任务拆分文档和模块文档为准。

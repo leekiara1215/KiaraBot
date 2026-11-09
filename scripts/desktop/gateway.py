@@ -25,15 +25,50 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import ssl
 import sys
+import tempfile
 import traceback
 from urllib.parse import unquote
 
 MAX_HEADER_BYTES = 16 * 1024
 MAX_REQUEST_BODY = 2 * 1024 * 1024
 IO_TIMEOUT_SECONDS = 30.0
+
+#: PoC-only L0 self-test sink. NOT part of the product surface: it exists so the
+#: Tauri/launcher L0 self-check can persist a redacted verdict locally. It is
+#: loopback-only, schema-whitelisted, size-bounded and stores no secrets.
+SELFTEST_PATH = "/__l0_selftest"
+SELFTEST_SCHEMA_VERSION = 1
+SELFTEST_MAX_BYTES = 64 * 1024
+SELFTEST_MAX_TEXT = 1024
+SELFTEST_MAX_ERRORS = 20
+SELFTEST_MAX_DURATION_MS = 3 * 60 * 60 * 1000
+SELFTEST_OUTCOMES = frozenset(("passed", "failed", "blocked"))
+SELFTEST_TOP_LEVEL = frozenset((
+    "schema_version", "outcome", "gateway_url", "webview_loaded", "login", "me",
+    "list_read", "websocket", "errors", "client", "notes", "duration_ms", "finished_at",
+))
+SELFTEST_NESTED = {
+    "login": frozenset(("ok", "status", "code", "duration_ms")),
+    "me": frozenset(("ok", "status", "code", "user_id_present")),
+    "list_read": frozenset(("ok", "status", "code", "items")),
+    "websocket": frozenset(("ok", "status", "code", "channel")),
+    "client": frozenset(("name", "version")),
+}
+SELFTEST_SECRET_KEYS = frozenset((
+    "token", "access_token", "refresh_token", "password", "secret", "authorization",
+    "cookie", "set-cookie", "private_key", "credential",
+))
+_LOOPBACK_PEERS = frozenset(("127.0.0.1", "::1", "::ffff:127.0.0.1"))
+_REDACT_PATTERNS = (
+    re.compile(r"(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}"),
+    re.compile(r"(?i)(token|password|secret|authorization)[\"']?\s*[:=]\s*\S+"),
+    re.compile(r"\b[a-f0-9]{32,}\b"),
+    re.compile(r"\b[A-Za-z0-9+/_-]{48,}={0,2}\b"),
+)
 
 HOP_BY_HOP = {
     "connection",
@@ -125,6 +160,179 @@ def _filtered_outbound(headers, drop):
     return result
 
 
+def _loopback_peer(peer):
+    if not isinstance(peer, tuple) or not peer:
+        return False
+    address = peer[0]
+    if not isinstance(address, str):
+        return False
+    return address in _LOOPBACK_PEERS
+
+
+def redact_text(value):
+    """Strip anything that could be a credential from stored self-test text."""
+    text = str(value)
+    for pattern in _REDACT_PATTERNS:
+        text = pattern.sub("<redacted>", text)
+    return text[:SELFTEST_MAX_TEXT]
+
+
+def selftest_file_path(configuration):
+    """Absolute path of the stored L0 verdict below the owned data directory."""
+    explicit = configuration.get("selftest_file")
+    if explicit:
+        return Path(explicit)
+    # config/gateway.json -> secrets/tls/gateway.pem: <data>/secrets/tls/<leaf>.pem
+    data_dir = Path(configuration["certificate_file"]).resolve().parent.parent.parent
+    return data_dir / "run" / "l0-selftest.json"
+
+
+def _selftest_invalid(message):
+    return GatewayError("selftest_invalid", message)
+
+
+def _selftest_text(value, label, maximum=SELFTEST_MAX_TEXT):
+    if not isinstance(value, str) or len(value) > maximum:
+        raise _selftest_invalid("%s must be a string of at most %d characters" % (label, maximum))
+    return redact_text(value)
+
+
+def _selftest_bool(value, label):
+    if not isinstance(value, bool):
+        raise _selftest_invalid("%s must be a boolean" % label)
+    return value
+
+
+def _selftest_status(value, label):
+    if not isinstance(value, int) or isinstance(value, bool) or not 100 <= value <= 599:
+        raise _selftest_invalid("%s must be an HTTP status" % label)
+    return value
+
+
+def _selftest_optional_code(output, source, label):
+    if "code" not in source:
+        return
+    code = source["code"]
+    if code is None:
+        output["code"] = None
+        return
+    output["code"] = _selftest_text(code, label, maximum=128)
+
+
+def _selftest_nested(name, value):
+    allowed = SELFTEST_NESTED[name]
+    if not isinstance(value, dict) or set(value) - allowed:
+        raise _selftest_invalid("%s has unsupported fields" % name)
+    output = {}
+    for key, item in value.items():
+        if key in SELFTEST_SECRET_KEYS or any(secret in key.lower() for secret in SELFTEST_SECRET_KEYS):
+            raise _selftest_invalid("%s must not carry credentials" % name)
+        if key == "ok":
+            output["ok"] = _selftest_bool(item, "%s.ok" % name)
+        elif key == "status":
+            output["status"] = _selftest_status(item, "%s.status" % name)
+        elif key == "duration_ms":
+            if not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= SELFTEST_MAX_DURATION_MS:
+                raise _selftest_invalid("%s.duration_ms is out of range" % name)
+            output["duration_ms"] = item
+        elif key == "user_id_present":
+            output["user_id_present"] = _selftest_bool(item, "%s.user_id_present" % name)
+        elif key == "items":
+            if not isinstance(item, int) or isinstance(item, bool) or not 0 <= item <= 100000:
+                raise _selftest_invalid("%s.items is out of range" % name)
+            output["items"] = item
+        elif key == "channel":
+            channel = item
+            if not isinstance(channel, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", channel or ""):
+                raise _selftest_invalid("%s.channel is invalid" % name)
+            output["channel"] = channel
+        elif key in ("code",):
+            _selftest_optional_code(output, value, "%s.code" % name)
+        elif key == "name" or key == "version":
+            output[key] = _selftest_text(item, "%s.%s" % (name, key), maximum=128)
+        else:  # pragma: no cover - allowed set is closed above
+            raise _selftest_invalid("%s has unsupported fields" % name)
+    return output
+
+
+def validate_selftest_document(document):
+    """Validate/normalize a L0 self-test verdict document.
+
+    Strict top-level and nested key whitelists, bounded strings/arrays and an
+    explicit outcome enum. The returned document is a freshly built structure so
+    unknown or credential-looking input can never be persisted or echoed back.
+    """
+    if not isinstance(document, dict):
+        raise _selftest_invalid("self-test body must be a JSON object")
+    unknown = set(document) - SELFTEST_TOP_LEVEL
+    if unknown:
+        raise _selftest_invalid("unsupported fields: %s" % sorted(unknown))
+    if document.get("schema_version", SELFTEST_SCHEMA_VERSION) != SELFTEST_SCHEMA_VERSION:
+        raise _selftest_invalid("schema_version must be %d" % SELFTEST_SCHEMA_VERSION)
+    outcome = document.get("outcome")
+    if outcome not in SELFTEST_OUTCOMES:
+        raise _selftest_invalid("outcome must be one of %s" % sorted(SELFTEST_OUTCOMES))
+    output = {"schema_version": SELFTEST_SCHEMA_VERSION, "outcome": outcome}
+    if "gateway_url" in document:
+        url = document["gateway_url"]
+        if not isinstance(url, str) or not re.fullmatch(
+                r"https://(localhost|127\.0\.0\.1)(:[1-9][0-9]{0,4})?", url):
+            raise _selftest_invalid("gateway_url must be a loopback https URL")
+        output["gateway_url"] = url
+    if "webview_loaded" in document:
+        output["webview_loaded"] = _selftest_bool(document["webview_loaded"], "webview_loaded")
+    for name in ("login", "me", "list_read", "websocket", "client"):
+        if name in document:
+            output[name] = _selftest_nested(name, document[name])
+    if "errors" in document:
+        errors = document["errors"]
+        if not isinstance(errors, list) or len(errors) > SELFTEST_MAX_ERRORS:
+            raise _selftest_invalid("errors must be an array of at most %d items" % SELFTEST_MAX_ERRORS)
+        output["errors"] = [_selftest_text(item, "errors[]", maximum=512) for item in errors]
+    if "notes" in document:
+        output["notes"] = _selftest_text(document["notes"], "notes")
+    if "duration_ms" in document:
+        duration = document["duration_ms"]
+        if not isinstance(duration, int) or isinstance(duration, bool) or not 0 <= duration <= SELFTEST_MAX_DURATION_MS:
+            raise _selftest_invalid("duration_ms is out of range")
+        output["duration_ms"] = duration
+    if "finished_at" in document:
+        output["finished_at"] = _selftest_text(document["finished_at"], "finished_at", maximum=64)
+    return output
+
+
+def store_selftest(path, document):
+    """Atomically persist the normalized verdict with an owner-only mode."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(document, indent=2, sort_keys=True).encode("utf-8") + b"\n"
+    descriptor, temporary = tempfile.mkstemp(prefix=".l0-selftest-", dir=str(path.parent))
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, str(path))
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+    try:
+        directory = os.open(str(path.parent), os.O_RDONLY)
+    except OSError:
+        directory = None
+    if directory is not None:
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    os.chmod(str(path), 0o600)
+    return path
+
+
 class Gateway:
     def __init__(self, configuration):
         self.configuration = configuration
@@ -138,6 +346,7 @@ class Gateway:
         self.client_context = self._client_context(configuration)
         self.log = GatewayLog(Path(configuration["certificate_file"]).parent.parent.parent
                               / "logs" / "gateway.log")
+        self.selftest_file = selftest_file_path(configuration)
 
     # -- TLS ----------------------------------------------------------------
     def _server_context(self, configuration):
@@ -474,6 +683,10 @@ class Gateway:
                 self._log(peer, method, path, "ws")
                 return
             body = await self._read_body(reader, headers, buffered)
+            if path == SELFTEST_PATH:
+                await self._handle_selftest(method, headers, body, writer, peer)
+                self._log(peer, method, path, "selftest")
+                return
             if path.startswith("/api/") or path in ("/health/live", "/health/ready"):
                 await self._proxy(method, target, headers, body, writer)
                 self._log(peer, method, path, "api")
@@ -506,6 +719,82 @@ class Gateway:
                 await writer.wait_closed()
             except (OSError, ssl.SSLError):
                 pass
+
+    # -- PoC-only L0 self-test sink -----------------------------------------
+    async def _handle_selftest(self, method, headers, body, writer, peer):
+        """Loopback-only, whitelisted, size-bounded L0 self-test verdict.
+
+        This endpoint is PoC-only (L0): it stores a redacted self-check verdict
+        for the launcher/Tauri proof, never tokens, passwords or message bodies
+        (unknown fields are rejected, credential-looking text is redacted).
+        """
+        if not _loopback_peer(peer):
+            writer.write(self._error(403, "PERMISSION_DENIED", "self-test endpoint is loopback-only"))
+            return
+        origin = header_value(headers, "origin")
+        if origin is not None and origin != self.origin:
+            writer.write(self._error(403, "PERMISSION_DENIED", "self-test origin is not the gateway origin"))
+            return
+        if method == "GET":
+            try:
+                content = self.selftest_file.read_bytes()
+            except FileNotFoundError:
+                writer.write(self._error(404, "NOT_FOUND", "no L0 self-test verdict stored"))
+                return
+            except OSError:
+                writer.write(self._error(500, "INTERNAL", "stored self-test verdict is unreadable"))
+                return
+            try:
+                document = json.loads(content.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                writer.write(self._error(500, "INTERNAL", "stored self-test verdict is malformed"))
+                return
+            writer.write(self._response(
+                200, "application/json; charset=utf-8",
+                json.dumps(document, sort_keys=True).encode("utf-8"),
+                ["Cache-Control: no-store"],
+            ))
+            return
+        if method != "POST":
+            writer.write(self._error(405, "INVALID_ARGUMENT", "self-test endpoint accepts GET/POST"))
+            return
+        content_type = (header_value(headers, "content-type") or "").lower()
+        if not content_type.split(";", 1)[0].strip() == "application/json":
+            writer.write(self._error(415, "INVALID_ARGUMENT", "self-test body must be application/json"))
+            return
+        if len(body) > SELFTEST_MAX_BYTES:
+            writer.write(self._error(
+                413, "INVALID_ARGUMENT",
+                "self-test body exceeds the %d-byte limit" % SELFTEST_MAX_BYTES,
+            ))
+            return
+        try:
+            document = json.loads(body.decode("utf-8"))
+            normalized = validate_selftest_document(document)
+        except (ValueError, UnicodeDecodeError):
+            writer.write(self._error(400, "INVALID_ARGUMENT", "self-test body is not valid JSON"))
+            return
+        except GatewayError as error:
+            writer.write(self._error(400, "INVALID_ARGUMENT", error.detail))
+            return
+        received_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        normalized["received_at"] = received_at
+        try:
+            store_selftest(self.selftest_file, normalized)
+        except OSError:
+            writer.write(self._error(500, "INTERNAL", "cannot store the self-test verdict"))
+            return
+        response = {
+            "stored": True,
+            "schema_version": normalized["schema_version"],
+            "received_at": received_at,
+            "file": "run/l0-selftest.json",
+        }
+        writer.write(self._response(
+            200, "application/json; charset=utf-8",
+            json.dumps(response, sort_keys=True).encode("utf-8"),
+            ["Cache-Control: no-store"],
+        ))
 
     def _log(self, peer, method, path, route):
         address = peer[0] if isinstance(peer, tuple) else "?"

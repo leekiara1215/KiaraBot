@@ -23,8 +23,10 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import socket
 import ssl
+import stat
 import subprocess
 import sys
 import time
@@ -47,6 +49,11 @@ EXIT_FAILURE = 1
 EXIT_USAGE = 2
 EXIT_NEEDS_ATTENTION = 3
 
+SECURITY_BIN = "/usr/bin/security"
+CA_COMMON_NAME = "KiaraBot Desktop Instance CA"
+INTERACTIVE_AUTHORIZATION_REQUIRED = "interactive_authorization_required"
+DEFAULT_TRUST_TIMEOUT_SECONDS = 6.0
+
 USAGE = """usage: kiarabot.py <command> [options]
 
 commands:
@@ -58,6 +65,11 @@ commands:
   gateway         run the same-origin HTTPS gateway in the foreground
   smoke           install -> start -> login -> panel/health/WS -> stop, with results
   publish-configs re-publish service configurations from the current overlay
+  trust-ca        macOS: import this instance CA into the login keychain (bounded, JSON status)
+  untrust-ca      macOS: remove this instance CA trust (dry-run unless --yes)
+
+PoC-only note: the local gateway exposes POST/GET /__l0_selftest (loopback-only) so
+the L0 Tauri self-check can persist a redacted verdict. It is not a product surface.
 
 global options:
   --data-dir <PATH>   absolute desktop data directory (default <repo>/data/desktop)
@@ -122,6 +134,288 @@ def _tls_context(layout):
     context.load_verify_locations(cafile=str(layout.tls_dir / "ca.pem"))
     context.check_hostname = True
     return context
+
+
+# ---------------------------------------------------------------------------
+# macOS instance CA trust import/cleanup (L0-03)
+# ---------------------------------------------------------------------------
+def _certificate_common_name(openssl, certificate):
+    reply = subprocess.run(
+        [str(openssl), "x509", "-noout", "-subject", "-in", str(certificate)],
+        capture_output=True, text=True, timeout=20,
+    )
+    if reply.returncode != 0:
+        return None
+    subject = reply.stdout.strip()
+    marker = "CN = "
+    if marker in subject:
+        return subject.split(marker, 1)[1].strip()
+    marker = "CN="
+    if marker in subject:
+        return subject.split(marker, 1)[1].strip()
+    return None
+
+
+def _certificate_sha256(openssl, certificate):
+    reply = subprocess.run(
+        [str(openssl), "x509", "-in", str(certificate), "-outform", "der"],
+        capture_output=True, timeout=20,
+    )
+    if reply.returncode != 0:
+        return None
+    import hashlib
+
+    return hashlib.sha256(reply.stdout).hexdigest()
+
+
+def trust_ca_material(layout):
+    """Validate the owned instance CA file; never returns key material."""
+    ca_file = layout.tls_dir / "ca.pem"
+    problems = []
+    document = {"ca_file": str(ca_file), "present": ca_file.is_file()}
+    if not ca_file.is_file():
+        document["result"] = "ca_missing"
+        document["detail"] = "instance CA file is missing (run install first)"
+        return document
+    info = ca_file.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        problems.append("ca file is not a regular file")
+    if info.st_uid != os.getuid():
+        problems.append("ca file is not owned by the current user")
+    if stat.S_IMODE(info.st_mode) & 0o077:
+        problems.append("ca file is group/other accessible (expected 0600)")
+    common_name = _certificate_common_name(layout.openssl, ca_file)
+    document.update(
+        {
+            "ca_subject_cn": common_name,
+            "ca_sha256": _certificate_sha256(layout.openssl, ca_file),
+            "owned": info.st_uid == os.getuid(),
+            "mode": oct(stat.S_IMODE(info.st_mode)),
+        }
+    )
+    if common_name != CA_COMMON_NAME:
+        problems.append("unexpected CA common name %r (expected %r)" % (common_name, CA_COMMON_NAME))
+    document["problems"] = problems
+    document["valid"] = not problems
+    if problems:
+        document["result"] = "ca_invalid"
+        document["detail"] = "; ".join(problems)
+    return document
+
+
+def login_keychain_path():
+    path = Path.home() / "Library" / "Keychains" / "login.keychain-db"
+    return path if path.is_file() else Path.home() / "Library" / "Keychains" / "login.keychain"
+
+
+def run_bounded(command, timeout):
+    """Run one interactive-capable command with a hard bound.
+
+    ``security add-trusted-cert`` may need a GUI/Keychain authorization. This
+    helper never hangs: on timeout the whole process group is terminated and the
+    caller reports ``interactive_authorization_required``.
+    """
+    started = time.monotonic()
+    try:
+        process = subprocess.Popen(
+            [str(part) for part in command],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+            text=True,
+        )
+    except OSError as error:
+        return {
+            "ran": False,
+            "timed_out": False,
+            "exit_code": None,
+            "output": "cannot execute %s: %s" % (command[0], error.strerror),
+            "duration_ms": int((time.monotonic() - started) * 1000),
+        }
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        timed_out = False
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        for signal_number in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(os.getpgid(process.pid), signal_number)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                stdout, stderr = process.communicate(timeout=2)
+                break
+            except subprocess.TimeoutExpired:
+                stdout, stderr = "", ""
+        else:  # pragma: no cover - both signals failed
+            stdout, stderr = "", ""
+    text = " ".join(part.strip() for part in (stdout or "", stderr or "") if part.strip())
+    return {
+        "ran": True,
+        "timed_out": timed_out,
+        "exit_code": None if timed_out else process.returncode,
+        "output": services.REDACT_HEX.sub("<redacted>", text)[:400],
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
+def verify_instance_trust(layout, timeout=10.0):
+    """Verify the gateway leaf through ``security verify-cert`` (system trust)."""
+    certificate = layout.tls_dir / "gateway.pem"
+    if not certificate.is_file():
+        return {"available": False, "trusted": None, "output": "gateway leaf certificate is missing"}
+    result = run_bounded([SECURITY_BIN, "verify-cert", "-c", str(certificate)], timeout)
+    if not result["ran"]:
+        return {"available": False, "trusted": None, "output": result["output"]}
+    if result["timed_out"]:
+        return {"available": True, "trusted": None, "output": "verify-cert timed out",
+                "timed_out": True}
+    return {
+        "available": True,
+        "trusted": result["exit_code"] == 0,
+        "exit_code": result["exit_code"],
+        "output": result["output"] or "no output",
+    }
+
+
+def trust_ca(layout, timeout=DEFAULT_TRUST_TIMEOUT_SECONDS, dry_run=False):
+    """Import the instance CA into the macOS login keychain with a bounded wait."""
+    if sys.platform != "darwin":
+        return ({
+            "command": "trust-ca",
+            "platform": sys.platform,
+            "supported": False,
+            "result": "platform_unsupported",
+            "detail": "instance CA trust import is implemented for macOS only",
+        }, EXIT_FAILURE)
+    material = trust_ca_material(layout)
+    if not material.get("valid"):
+        document = {"command": "trust-ca", "platform": "macos", "supported": True}
+        document.update(material)
+        return document, EXIT_FAILURE
+    before = verify_instance_trust(layout)
+    document = {
+        "command": "trust-ca",
+        "platform": "macos",
+        "supported": True,
+        "ca_file": material["ca_file"],
+        "ca_subject_cn": material["ca_subject_cn"],
+        "ca_sha256": material["ca_sha256"],
+        "keychain": str(login_keychain_path()),
+        "trusted_before": before["trusted"],
+        "verify_before": before["output"],
+        "timeout_seconds": float(timeout),
+    }
+    if before["trusted"]:
+        document.update(
+            trusted_after=True,
+            action="none",
+            result="trusted",
+            detail="instance CA is already trusted; no import executed (avoids a fresh authorization prompt)",
+        )
+        return document, EXIT_SUCCESS
+    command = [
+        SECURITY_BIN,
+        "add-trusted-cert",
+        "-r", "trustRoot",
+        "-k", str(login_keychain_path()),
+        str(material["ca_file"]),
+    ]
+    document["action"] = "add-trusted-cert -r trustRoot"
+    if dry_run:
+        document.update(trusted_after=before["trusted"], result="dry_run",
+                        detail="dry run: no keychain change executed")
+        return document, EXIT_SUCCESS
+    outcome = run_bounded(command, timeout)
+    document["security"] = outcome
+    if outcome["timed_out"]:
+        document.update(
+            trusted_after=before["trusted"],
+            result=INTERACTIVE_AUTHORIZATION_REQUIRED,
+            detail=(
+                "the keychain/system authorization prompt did not complete within %.0fs; "
+                "run the same command in an interactive terminal (or approve the prompt) and "
+                "re-check with `trust-ca`" % float(timeout)
+            ),
+            suggested_command="security add-trusted-cert -r trustRoot -k %s %s"
+            % (login_keychain_path(), material["ca_file"]),
+        )
+        return document, EXIT_NEEDS_ATTENTION
+    after = verify_instance_trust(layout)
+    document["verify_after"] = after["output"]
+    document["trusted_after"] = after["trusted"]
+    if outcome["exit_code"] == 0 and after["trusted"]:
+        document.update(result="trusted", detail="instance CA imported and verified through the system trust store")
+        return document, EXIT_SUCCESS
+    if outcome["exit_code"] == 0:
+        document.update(
+            result="failed",
+            detail="import command succeeded but security verify-cert still reports NOT_TRUSTED",
+        )
+        return document, EXIT_FAILURE
+    document.update(
+        result="failed",
+        detail="security add-trusted-cert failed (authorization denied or unsupported context); "
+               "run it in an interactive terminal",
+    )
+    return document, EXIT_FAILURE
+
+
+def untrust_ca(layout, timeout=DEFAULT_TRUST_TIMEOUT_SECONDS, confirm=False, dry_run=False):
+    """Remove only this instance CA's trust setting; dry-run unless ``--yes``."""
+    if sys.platform != "darwin":
+        return ({
+            "command": "untrust-ca",
+            "platform": sys.platform,
+            "supported": False,
+            "result": "platform_unsupported",
+            "detail": "instance CA trust cleanup is implemented for macOS only",
+        }, EXIT_FAILURE)
+    material = trust_ca_material(layout)
+    if not material.get("valid"):
+        document = {"command": "untrust-ca", "platform": "macos", "supported": True}
+        document.update(material)
+        return document, EXIT_FAILURE
+    before = verify_instance_trust(layout)
+    document = {
+        "command": "untrust-ca",
+        "platform": "macos",
+        "supported": True,
+        "ca_file": material["ca_file"],
+        "ca_subject_cn": material["ca_subject_cn"],
+        "trusted_before": before["trusted"],
+        "verify_before": before["output"],
+        "timeout_seconds": float(timeout),
+    }
+    if before["trusted"] is False:
+        document.update(trusted_after=False, action="none", result="not_trusted",
+                        detail="instance CA is not trusted; nothing to remove")
+        return document, EXIT_SUCCESS
+    if dry_run or not confirm:
+        document.update(
+            trusted_after=before["trusted"],
+            action="remove-trusted-cert",
+            result="dry_run",
+            detail="no change executed; re-run with --yes to remove this instance CA trust "
+                   "(only the exact instance CA certificate is removed)",
+            command_hint="security remove-trusted-cert %s" % material["ca_file"],
+        )
+        return document, EXIT_SUCCESS
+    command = [SECURITY_BIN, "remove-trusted-cert", str(material["ca_file"])]
+    outcome = run_bounded(command, timeout)
+    document["security"] = outcome
+    if outcome["timed_out"]:
+        document.update(trusted_after=before["trusted"], result=INTERACTIVE_AUTHORIZATION_REQUIRED,
+                        detail="trust removal needs interactive authorization; nothing was changed")
+        return document, EXIT_NEEDS_ATTENTION
+    after = verify_instance_trust(layout)
+    document.update(verify_after=after["output"], trusted_after=after["trusted"])
+    if outcome["exit_code"] == 0 and after["trusted"] is False:
+        document.update(result="removed", detail="instance CA trust removed; no other certificate touched")
+        return document, EXIT_SUCCESS
+    document.update(result="failed", detail="trust removal did not converge; inspect the security output")
+    return document, EXIT_FAILURE
 
 
 class GatewayClient:
@@ -639,6 +933,30 @@ def command_smoke(layout, json_flag):
     return EXIT_SUCCESS if ok else EXIT_FAILURE
 
 
+def command_trust_ca(layout, json_flag, timeout, dry_run=False):
+    document, exit_code = trust_ca(layout, timeout=timeout, dry_run=dry_run)
+    human = ["trust-ca: %s" % document.get("result")]
+    for key in ("ca_file", "ca_subject_cn", "keychain", "trusted_before", "trusted_after",
+                "timeout_seconds", "detail", "suggested_command"):
+        if document.get(key) is not None:
+            human.append("  %-16s %s" % (key, document[key]))
+    if document.get("verify_before"):
+        human.append("  %-16s %s" % ("verify_before", document["verify_before"]))
+    _emit(document, human, json_flag)
+    return exit_code
+
+
+def command_untrust_ca(layout, json_flag, timeout, confirm=False, dry_run=False):
+    document, exit_code = untrust_ca(layout, timeout=timeout, confirm=confirm, dry_run=dry_run)
+    human = ["untrust-ca: %s" % document.get("result")]
+    for key in ("ca_file", "ca_subject_cn", "trusted_before", "trusted_after", "detail",
+                "command_hint"):
+        if document.get(key) is not None:
+            human.append("  %-16s %s" % (key, document[key]))
+    _emit(document, human, json_flag)
+    return exit_code
+
+
 # ---------------------------------------------------------------------------
 # dispatch
 # ---------------------------------------------------------------------------
@@ -680,6 +998,28 @@ def dispatch(argv):
         if arguments:
             raise CliError("usage_invalid", "smoke takes no options: %s" % arguments, EXIT_USAGE)
         return command_smoke(layout, json_flag)
+    if command == "trust-ca":
+        parser = argparse.ArgumentParser(prog="kiarabot.py trust-ca", add_help=False)
+        parser.add_argument("--timeout", type=float, default=DEFAULT_TRUST_TIMEOUT_SECONDS)
+        parser.add_argument("--dry-run", action="store_true")
+        parsed, unknown = parser.parse_known_args(arguments)
+        if unknown:
+            raise CliError("usage_invalid", "unknown trust-ca options: %s" % unknown, EXIT_USAGE)
+        if not 1.0 <= parsed.timeout <= 120.0:
+            raise CliError("usage_invalid", "--timeout must be between 1 and 120 seconds", EXIT_USAGE)
+        return command_trust_ca(layout, json_flag, parsed.timeout, dry_run=parsed.dry_run)
+    if command == "untrust-ca":
+        parser = argparse.ArgumentParser(prog="kiarabot.py untrust-ca", add_help=False)
+        parser.add_argument("--timeout", type=float, default=DEFAULT_TRUST_TIMEOUT_SECONDS)
+        parser.add_argument("--yes", action="store_true", help="actually remove the trust setting")
+        parser.add_argument("--dry-run", action="store_true")
+        parsed, unknown = parser.parse_known_args(arguments)
+        if unknown:
+            raise CliError("usage_invalid", "unknown untrust-ca options: %s" % unknown, EXIT_USAGE)
+        if not 1.0 <= parsed.timeout <= 120.0:
+            raise CliError("usage_invalid", "--timeout must be between 1 and 120 seconds", EXIT_USAGE)
+        return command_untrust_ca(layout, json_flag, parsed.timeout,
+                                  confirm=parsed.yes, dry_run=parsed.dry_run)
     if command == "publish-configs":
         if arguments:
             raise CliError("usage_invalid", "publish-configs takes no options: %s" % arguments,

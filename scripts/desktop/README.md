@@ -45,6 +45,8 @@ python3 scripts/desktop/kiarabot.py smoke
 | `gateway` | 前台运行同源网关（调试用；`start` 已内置网关）。 |
 | `smoke` | install→start→登录→面板→健康→WS 升级→stop→残留检查，逐项输出，可复跑。 |
 | `publish-configs` | 用当前 `deployment-overlay.json` 重新发布配置（改 recipient registry / Host 端点后需要重启 Control 生效）。 |
+| `trust-ca` | macOS：把本实例 CA 导入 login keychain（`security add-trusted-cert -r trustRoot`）。**先检测**：已信任则直接返回 `trusted` 且不重复导入（避免新的授权弹窗）；支持 `--timeout`（默认 6s，1–120s），超时/需人工授权时返回 `interactive_authorization_required`（退出码 3）而不是挂死；`--dry-run` 只报告计划。 |
+| `untrust-ca` | macOS：只移除**本实例 CA** 的信任设置（`security remove-trusted-cert`，不影响其他证书）。默认 dry-run；`--yes` 才真正移除；同样 bounded。 |
 
 ## 目录与端口
 
@@ -202,6 +204,44 @@ NOBYPASSRLS`、只有 CONNECT + 空库初始化器授予的 DML；逐库调用�
 # 真实栈集成测试（install/start/status/doctor/stop + smoke，标记 slow）
 KIARABOT_DESKTOP_SLOW=1 .venv/bin/python -m pytest scripts/desktop/tests -q
 ```
+
+## L0-03：实例 CA 信任导入 + PoC 自检端点
+
+浏览器/WebView 首次访问 `https://localhost:8443` 需要信任本实例 CA。两条路径：
+
+```bash
+# 检测 + 按需导入（bounded；非交互环境不会挂死）
+python3 scripts/desktop/kiarabot.py trust-ca --json
+python3 scripts/desktop/kiarabot.py trust-ca --json --timeout 10   # 显式预算
+
+# 清理（默认 dry-run；确认后加 --yes）
+python3 scripts/desktop/kiarabot.py untrust-ca --json
+python3 scripts/desktop/kiarabot.py untrust-ca --json --yes
+
+# 系统信任验证（不做任何修改）
+security verify-cert -c data/desktop/secrets/tls/gateway.pem
+curl -sS -o /dev/null -w '%{http_code}\n' https://localhost:8443/   # 系统信任生效时 200
+```
+
+- `trust-ca` 先跑 `security verify-cert`：**已信任则返回 `trusted` 且不重复导入**；否则执行
+  `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db <ca.pem>`，
+  用独立进程组 + `--timeout` 硬边界，超时杀掉并返回 `interactive_authorization_required`
+  （退出码 3，提示到交互式终端执行同一条命令），不会挂死；命令成功后再用
+  `verify-cert` 复验，未通过则明确 `failed`。
+- `untrust-ca` 只针对本实例 CA 文件执行 `remove-trusted-cert`（不带 `-d`，不改系统域），
+  默认 dry-run，`--yes` 才执行，并在执行后复验。
+- `verify-cert` 的原始输出（如 `CSSMERR_TP_NOT_TRUSTED` / `certificate verification
+  successful.`）会记录在 JSON 的 `verify_before`/`verify_after` 字段里；不输出任何密钥。
+- 退出码：`0` 成功/已是目标状态，`1` 失败，`2` 用法错误，`3` 需人工授权。
+
+**PoC-only 端点 `/__l0_selftest`**（供 L0 Tauri/launcher 自检回传，不是产品默认面）：
+- `POST https://localhost:8443/__l0_selftest`：仅回环、仅 `application/json`、body ≤64KiB；
+  顶层/嵌套字段严格白名单（`outcome` 必填 passed|failed|blocked，另含
+  `gateway_url/webview_loaded/login/me/list_read/websocket/errors/client/notes/duration_ms/
+  finished_at`）；未知字段直接 400，凭证样式文本会被 `<redacted>` 替换；原子写
+  `data/desktop/run/l0-selftest.json`（0600）。
+- `GET` 返回最近一次已存结论（不存在 404）。
+- 非回环来源 403；带 Origin 时必须是 `https://localhost:8443`。日志只记录方法/路径，不记录 body。
 
 ## 集成注意（给 Adapter/Host/面板 e2e）
 

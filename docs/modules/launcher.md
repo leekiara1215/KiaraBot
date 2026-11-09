@@ -102,6 +102,13 @@ launcher/
 不得把 Windows 列入“已支持”。W1 集成验收只在 macOS arm64 开发机完成（cargo fmt/clippy/test 通过）；
 Linux 目标未编译验证，Windows 目标未构建。
 
+三平台 WebView/运行时、启动后端与依赖差距的完整冻结矩阵（L0-05，2026-11-09）见
+[`deploy/desktop/platform-matrix.md`](../../deploy/desktop/platform-matrix.md)。该矩阵必须与本节及
+[`launcher/core/src/platform.rs`](../../launcher/core/src/platform.rs) 的 `SupportLevel` 逐项一致：
+`Supported` 只表示启动器核心目标范围，不代表安装包/WebView/桌面验收；`Planned` 不得写成可用。
+Windows 容器版不能替代 Windows 原生验收，非 Ubuntu 发行版不得因 Linux `x86_64 = Supported` 被暗示
+支持，macOS 13+ 最低版本待依赖构建定案；任何矩阵变化需同时改代码、本节与该矩阵。
+
 ## 5 数据目录与安装状态文件
 
 规则来源：[`launcher/core/src/paths.rs`](../../launcher/core/src/paths.rs)。应用资源只读、按版本存放；
@@ -437,7 +444,8 @@ cargo test --workspace --locked
 > [scripts/desktop/README.md](../../scripts/desktop/README.md)。
 >
 > 本节只登记事实，不改变 §1–§14 的 W1 契约与未实现清单。**W1 的 Tauri 壳、安装包、真实 Compose
-> 安装与 NativeBackend 仍未实现**；“Native 本机先行”是实施顺序调整（先交付本机原生可用栈），
+> 安装与 NativeBackend 仍未实现**（W4 L0 已有 `launcher/desktop` 壳/信任 PoC，见 §16；W1 范围与
+> 平台矩阵未变）；“Native 本机先行”是实施顺序调整（先交付本机原生可用栈），
 > 不改变方案文档 L0–L5 的目标与验收口径。
 
 ### 15.1 定位与边界
@@ -563,7 +571,8 @@ data/desktop/
 
 **未验证**：三平台真实 QQ、L2-09 完整矩阵（换号/失效 Token/丢 ACK/断线重启）；Windows/Linux 平台。
 
-**未实现（不得当作可用）**：Tauri 壳/托盘/系统信任自动化、`.app`/安装包/签名/公证、证书轮换
+**未实现（不得当作可用）**：托盘/多窗口/安装向导、`.app`/安装包/签名/公证（W4 L0 只有单文件
+ad-hoc 样机，见 §16）、证书轮换
 （30 天叶证书到期需重装/重生成）、备份/恢复/升级/卸载、Host-managed 插件路径（G5）、Windows/Linux、
 target 契约状态翻转（`adapter-bindings`/`plugin-state`/`instance bootstrap delivery` 仍
 `not_implemented`）、CI 接入；Compose 后端真实安装仍属 L1。
@@ -575,14 +584,124 @@ target 契约状态翻转（`adapter-bindings`/`plugin-state`/`instance bootstra
 验收口径；W1 的 Rust launcher 契约（数据目录/状态机/错误码/CLI）仍是唯一已冻结契约来源，试用版
 只作为其“Native 本机试用”实现，不新增第二套安装状态语义。
 
-## 16 相关文档
+## 16 L0 桌面壳 PoC（launcher/desktop，W4，2026-11-09）
+
+> **状态**：本机 macOS arm64 上 **L0-01/L0-04 壳 PoC 已验证**（Tauri 2 壳加载同源网关并在
+> WKWebView 内完成真实登录/REST/WSS 自检）；L0-03 信任工具与 L0-06 签名/资源样机**部分完成**
+> （ad-hoc 签名/资源样机通过，Developer ID 签名/公证外部阻塞）。本节只登记 L0 事实，**不是三平台/
+> 安装包/发布验收**；W4 任务状态由规划员/Lead 回填任务拆分文档。平台支持级别以 §4 与
+> [`deploy/desktop/platform-matrix.md`](../../deploy/desktop/platform-matrix.md) 为准，不因本节改变。
+
+### 16.1 壳工程与运行方式
+
+- 工程：`launcher/desktop/`（独立 Cargo 项目，`Cargo.toml` 内空 `[workspace]`，不加入 `launcher/`
+  workspace；`Cargo.lock` 已生成）。版本：Tauri 2.12.5、tauri-build 2.7.4、wry 0.57.1、tao 0.37.2；
+  Rust stable 1.99.1；macOS 26.6.2 arm64 系统 WKWebView（WebKit 21624）。`bundle.active=false`
+  （PoC 不产安装包）。
+- 行为：创建单窗口加载外部 URL `https://localhost:8443`（`--gateway-url` 可覆盖）；`--self-test`
+  模式在 WebView 内执行 login → `/auth/me` → 授权读（`/api/v1/health` 组件列表）→ WSS `/ws/health`
+  （`RESOURCE_CATALOG/control` scope）自检，再通过唯一 IPC 命令 `report_selftest` 回传结果并退出。
+- 安全边界：仅 1 个 IPC 命令；capability `remote.urls` 仅 `https://localhost:8443` 与
+  `https://127.0.0.1:8443`；无 shell/任意文件/任意进程 IPC；管理员密码从 0600 文件读入内存后注入
+  JS，仅用于一次登录，不写日志/argv/结果；TLS 校验不关闭。
+- 命令（工具链前置见 §13 与[工具链规范](../spec/toolchain.md)）：
+
+```bash
+# 直接运行（cargo 工程目录内）
+export RUSTUP_HOME=$PWD/build/rust-home CARGO_HOME=$PWD/build/cargo-home
+export PATH="$CARGO_HOME/bin:$PATH" CARGO_TARGET_DIR=$PWD/build/tauri-target
+cd launcher/desktop && cargo run -- --self-test     # 正常窗口模式：cargo run
+
+# 或从仓库根运行封装脚本（运行 + 结果字段校验）
+tests/launcher/run-l0-selftest.sh
+```
+
+运行细节、选项与安全边界见 [tests/launcher/README.md](../../tests/launcher/README.md)。
+
+### 16.2 自检结果（已验证，2026-11-09，本机 macOS arm64）
+
+`tests/launcher/run-l0-selftest.sh` rc=0；`data/desktop/run/l0-selftest.json`（0600）关键字段：
+
+| 字段 | 实测值 |
+| --- | --- |
+| `outcome` / `webview_loaded` | `passed` / `true` |
+| `login` / `me` / `list_read` | 200 / 200 / 200（`list_read.items=4` 个 health 组件） |
+| `websocket` | `channel=health`、`status=ready`、`session_ready=true` |
+| `elapsed_ms` / `errors` | 593 / `[]` |
+| TLS | 未降级（WebView 真实校验证书；实例 CA 由用户一次性信任） |
+
+限制：`/ws/control` 聚合频道未实现（按 asyncapi 返回 1011；自检用 `/ws/health`，回退未触发）；
+单窗口；无安装包/公证。
+
+### 16.3 信任工具（L0-03）
+
+```bash
+python3 scripts/desktop/kiarabot.py trust-ca --json [--timeout 10] [--dry-run]
+python3 scripts/desktop/kiarabot.py untrust-ca --json [--yes] [--dry-run]
+security verify-cert -c data/desktop/secrets/tls/gateway.pem
+```
+
+- `trust-ca`：先 `security verify-cert` 检测；已信任则返回 `trusted` 且不重复导入。需要导入时执行
+  `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db <ca.pem>`，以独立
+  进程组 + `--timeout`（默认 6s）硬边界；超时/需人工授权返回 `interactive_authorization_required`
+  （退出码 3）而不是挂死。本机由用户一次性授权后验证成功（`verify-cert` 通过、系统 curl 200）。
+- `untrust-ca`：只移除本实例 CA 的信任设置，默认 dry-run，`--yes` 才执行；**本次真实移除未执行**，
+  卸载/信任清理验收归 L5-06。
+- 边界：仅本实例 CA；不关闭/忽略 TLS。PoC-only 端点 `POST/GET /__l0_selftest`（loopback-only、
+  字段白名单、0600 原子写）只供 L0 自检回传，不是产品默认面。命令细节见
+  [scripts/desktop/README.md](../../scripts/desktop/README.md)。
+
+### 16.4 网关同源 PoC 的实现路径偏离（L0-02）
+
+设计建议新增 `launcher/desktop/gateway/`†；本次 L0-02 的同源网关能力实际复用
+[`scripts/desktop/gateway.py`](../../scripts/desktop/gateway.py)（W2 实现：`panel/dist` 静态/SPA、
+`/api/*` 反代 Control、`/ws/*` 逐字节隧道并保留 Origin），Tauri 壳作为其 WebView 客户端。公开 URL
+（`https://localhost:8443`）、同源与认证语义与设计 §6 一致；路径偏离不改变契约或平台矩阵，记录为
+W4 路径选择。
+
+### 16.5 签名与资源装载样机（L0-06，部分完成）
+
+- **ad-hoc 签名通过**：`codesign --force --deep -s -` exit 0；`codesign --verify --deep --strict`
+  valid；`codesign -dv` 显示 `Signature=adhoc`、`TeamIdentifier=not set`。
+- **Gatekeeper/公证外部阻塞**：`spctl -a -vv` → `rejected`；本机无 Apple Developer ID
+  （`security find-identity` 为 0）。`.app` 打包、嵌套可执行签名与公证属 L3-07/L5-08，发布验收未通过。
+- **资源装载样机通过**：`env -i PATH=/usr/bin:/bin` 下六服务 + `kiarabot-identity-bootstrap --help`
+  exit 0；PG 16.4 / OpenSSL 3.5.0 版本命令正常；`otool -L` 仅系统库；Adapter venv import 通过。
+- **不可分发项**：Adapter venv 的 `bin/python` 是指向 uv 绝对路径的符号链接，不能作为随包运行时
+  （L3-03 输入）；干净机器安装、`cargo tauri build`、`.app` 未做。
+- 详细命令与输出见 [signing-resource-notes.md](../../deploy/desktop/signing-resource-notes.md)。
+
+### 16.6 未做项与边界
+
+- 托盘、多窗口、受控 native IPC 骨架、安装向导、自动更新均未做（属后续 L0/L1 任务）；
+- `.app`/`.dmg` 打包、Developer ID 签名、公证、SBOM 未做（L3/L5）；
+- Windows WebView2 / Linux WebKitGTK 的壳与信任未验证（L4-07/L3-07）；三平台未验收；
+- `/ws/control` 聚合频道未实现（1011，符合 asyncapi 当前状态）；Electron 回退未触发（macOS 首选
+  路径已通过，Windows/Linux 待验证）。
+
+### 16.7 与 W1/W2/W3 的关系
+
+- 本节 PoC **不替代** W1 的 Rust launcher 契约（CLI/状态机/数据目录/错误码仍是唯一冻结契约），也
+  **不替代** W2/W3 的 `scripts/desktop` 原生试用栈（supervisor/网关/业务闭环仍由它提供）；
+- Tauri 壳是 `scripts/desktop` 同源网关的客户端：W2/W3 负责服务与网关，L0 只证明 WebView 能真实加载
+  并完成认证链路；
+- L0 结论仅在本机 macOS arm64 成立，不改变平台支持级别（§4 与平台矩阵）与 L0–L5 验收口径；
+- W4 任务状态（L0-01/02/03/04/06）由规划员/Lead 在任务拆分文档回填，本节只记录事实。
+
+## 17 相关文档
 
 - [跨平台启动器与可安装应用实施方案](../plans/cross-platform-launcher.md)：产品目标、L0–L5 阶段、
   目录/数据隔离、安装流程、NapCat 接入与验收边界；
 - [任务拆分文档](../plans/cross-platform-launcher-tasks.md)：L0–L5 任务目录与 W1 冻结任务说明；
+- [平台支持矩阵与 WebView/依赖差距清单](../../deploy/desktop/platform-matrix.md)：L0-05 三平台矩阵、
+  WebView/TLS 现状与差距任务归属；
+- [macOS 签名/资源装载样机记录](../../deploy/desktop/signing-resource-notes.md)：L0-06 结论、
+  外部阻塞与 L3/L5 输入；
+- [L0 桌面壳自检说明](../../tests/launcher/README.md)：`launcher/desktop` 运行/自检命令与安全边界；
 - [桌面原生试用版方案](../plans/desktop-trial-wave2.md)：W2/W3 里程碑、验收矩阵与证据；
 - [桌面业务链路缺口报告](../plans/desktop-messaging-gaps.md)：Control API/契约缺口与最小补齐任务；
-- [scripts/desktop/README.md](../../scripts/desktop/README.md)：试用版运维命令、端口与 NapCat 步骤；
+- [scripts/desktop/README.md](../../scripts/desktop/README.md)：试用版运维命令、端口、trust-ca 与
+  NapCat 步骤；
 - [架构总览](../architecture.md)：外层运维/启动器在整体架构中的位置（§2/§3）；
 - [工具链规范](../spec/toolchain.md)：Rust stable 通道与当前实际版本记录、launcher 检查命令；
 - [任务与文档同步流程](../spec/task-workflow.md)：文档影响判断与交付要求；

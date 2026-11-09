@@ -1,0 +1,6 @@
+# L0 PoC-only application permission: the shell exposes exactly one command,
+# the self-test report command (writes data/desktop/run/l0-selftest.json and exits).
+[[permission]]
+identifier = "allow-report-selftest"
+description = "Allow the desktop shell window to report the L0 self-test result."
+commands.allow = ["report_selftest"]
