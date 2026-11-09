@@ -77,8 +77,9 @@ npm --prefix panel run lint && npm --prefix panel test && npm --prefix panel run
 
 `launcher/` 是 Rust workspace（`core`/`backend`/`cli`）的外层运维/桌面启动器核心，负责环境诊断、
 安装状态机、发布资源校验与生命周期后端。W1 交付核心与只读 CLI（`version`/`doctor`/`status`/
-`install --dry-run`），在 macOS arm64 本机验证；**没有 Tauri 桌面壳、安装包、真实 Compose 安装或
-Native 后端**，不能作为产品安装入口；产品目标见
+`install --dry-run`），在 macOS arm64 本机验证；L0 已有 Tauri 2 桌面壳 PoC（`launcher/desktop/`，见
+[启动器模块文档](docs/modules/launcher.md) §16），但**没有安装包、真实 Compose 安装或 Native 后端产品版**，
+不能作为产品安装入口；产品目标见
 [`docs/plans/cross-platform-launcher.md`](docs/plans/cross-platform-launcher.md)，模块边界见
 [`docs/modules/launcher.md`](docs/modules/launcher.md)。
 
@@ -169,7 +170,8 @@ release 门禁；Panel 端口只发布到宿主回环地址。停止顺序、健
 
 `scripts/desktop/` 把目标六服务栈以**本机原生方式**装起来（不是 reference 轨道，也不是 Docker
 Compose），用于“开发机上可真实使用”的试用：安装引擎 + supervisor + 本机同源 HTTPS 网关 + CLI。
-当前只在 macOS arm64 开发机验证，**没有安装包/签名/Tauri 壳**，不是面向普通用户的产品安装入口。
+当前只在 macOS arm64 开发机验证；L0 另有 Tauri 2 桌面壳 PoC（`launcher/desktop/`），但**没有安装包/签名**，
+不是面向普通用户的产品安装入口。
 模块边界与已验证/未验证清单见 [`docs/modules/launcher.md`](docs/modules/launcher.md) §15。
 
 前置：本机构建产物已就绪（`build/full-locked/bin/`、`build/pg-16.4-install/bin/`、
@@ -218,7 +220,7 @@ KiaraBot **不代扫码、不保存 QQ 密码**；“WebUI 可访问”不等于
 
 **本批已验证/未实现边界**：已验证 `install`/`start`/`status`/`stop`/`doctor`/`smoke`、同源网关与
 admin 登录、fake OneBot 全链路（adapter → Runtime → external plugin → Action → fake 平台，回复
-`收到：hello-desktop-w3-1`）、`install-state.json` 与 W1 launcher 兼容读取；**已验证（2026-11-09，单账号/单会话）**真实 QQ 扫码登录与消息回复（见上）；**未实现** Tauri 壳、`.app`/安装包/签名/公证、证书轮换（叶证书 30 天）、备份/升级/卸载、
+`收到：hello-desktop-w3-1`）、`install-state.json` 与 W1 launcher 兼容读取；**已验证（2026-11-09，单账号/单会话）**真实 QQ 扫码登录与消息回复（见上）；**未实现** 托盘/多窗口/安装向导、`.app`/安装包/签名/公证、证书轮换（叶证书 30 天）、备份/升级/卸载、
 Windows/Linux、Host-managed 插件路径；Compose 后端真实安装仍属 L1。详见
 [`docs/plans/desktop-trial-wave2.md`](docs/plans/desktop-trial-wave2.md)。
 
