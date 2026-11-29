@@ -5,7 +5,8 @@
 
 ## 安装与首次启动
 
-1. 打开 DMG，将 **KiaraBot Beta.app** 拖入 **Applications**。
+1. 打开 DMG，沿窗口内的箭头把 **KiaraBot Beta** 拖入 **Applications（应用程序）**。
+   要查看包内说明，在「应用程序」右键选择「显示包内容」，打开 `Contents/Resources/使用说明`。
 2. 从 Applications 启动 KiaraBot Beta。本包使用 ad-hoc 签名，未经过 Apple
    Developer ID 公证；若系统阻止打开，在系统设置「隐私与安全性」确认此应用的
    「仍要打开」。不要关闭系统整体安全保护。

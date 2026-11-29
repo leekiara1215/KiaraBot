@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 if sys.version_info < (3, 11):
     raise SystemExit("Packaging requires Python 3.11+; use adapters/nonebot/.venv/bin/python")
@@ -284,8 +285,12 @@ def stage_runtime():
 
 def bundle(runtime):
     release = json.loads((runtime / "release.json").read_text())
-    if release.get("source_tree_clean") is not True:
-        raise RuntimeError("commit source changes and restage before creating a distributable DMG")
+    current_sha = run("git", "-C", ROOT, "rev-parse", "HEAD", capture_output=True, text=True).stdout.strip()
+    if (release.get("source_tree_clean") is not True or release.get("source_commit") != current_sha
+            or release.get("version") != VERSION):
+        raise RuntimeError("commit source changes and restage the current version before packaging")
+    if run("git", "-C", ROOT, "status", "--porcelain", capture_output=True, text=True).stdout.strip():
+        raise RuntimeError("commit source changes before creating a distributable DMG")
     # Reject a reused staging tree if any resource changed after its inventory.
     run(runtime / "python/bin/python3", "-B", "-c",
         "import sys; sys.path.insert(0, sys.argv[1]); import resources; resources.verify(sys.argv[2])",
@@ -309,20 +314,25 @@ def bundle(runtime):
             "CFBundleVersion": "4", "LSMinimumSystemVersion": MINIMUM_MACOS,
             "NSHighResolutionCapable": True, "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         }, stream)
+    guides = contents / "Resources/使用说明"
+    guides.mkdir()
+    guide = ROOT / "docs/macos-beta-user-guide.md"
+    (guides / "使用说明.md").write_text(
+        guide.read_text().replace("(modules/desktop-qq.md)", "(QQ组件说明.md)"))
+    shutil.copy2(ROOT / "docs/modules/desktop-qq.md", guides / "QQ组件说明.md")
     run("/usr/bin/codesign", "--force", "--sign", "-", contents.parent, capture_output=True)
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", contents.parent)
-    (image_dir / "Applications").symlink_to("/Applications")
-    guide = ROOT / "docs/macos-beta-user-guide.md"
-    if guide.is_file():
-        (image_dir / "使用说明.md").write_text(
-            guide.read_text().replace("(modules/desktop-qq.md)", "(QQ组件说明.md)"))
-        shutil.copy2(ROOT / "docs/modules/desktop-qq.md", image_dir / "QQ组件说明.md")
     dmg = WORK / ("KiaraBot-%s-macos-arm64.dmg" % VERSION)
-    if dmg.exists():
-        dmg.unlink()
-    run("/usr/bin/hdiutil", "create", "-volname", "KiaraBot Beta", "-srcfolder", image_dir,
-        "-format", "UDZO", "-ov", dmg)
-    run("/usr/bin/hdiutil", "verify", dmg)
+    with tempfile.TemporaryDirectory(prefix=".installer-", dir=WORK) as temporary:
+        installer = Path(temporary)
+        environment = installer / "venv"
+        run("uv", "venv", "--python", sys.executable, environment)
+        python = environment / "bin/python"
+        run("uv", "pip", "install", "--python", python, "--require-hashes", "--only-binary", ":all:",
+            "-r", ROOT / "scripts/package/dmg-requirements.txt")
+        staged_dmg = installer / dmg.name
+        run(python, "-B", ROOT / "scripts/package/dmg_layout.py", image_dir, staged_dmg, APP_NAME)
+        staged_dmg.replace(dmg)
     dmg.with_suffix(".dmg.sha256").write_text(sha256(dmg) + "  " + dmg.name + "\n")
     print("Installable beta:", dmg)
 
