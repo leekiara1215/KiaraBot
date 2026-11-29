@@ -10,6 +10,8 @@
 - 校验文件：同目录的 `.dmg.sha256`。
 - 包内源码版本：`ed5f43ce1ffdf92473ffb858be0f2f02dc29a0ae`，打包时工作树干净。
 - 分支：`codex/macos-beta-installer`；基于最新拉取的启动器分支 `2c0647ee`。
+- 审阅入口：[Draft PR #1](https://github.com/leekiara1215/KiaraBot/pull/1)，目标分支为
+  `feat/cross-platform-launcher`。创建后远端 CI 各项显示 SKIPPED，不计作远端验收通过。
 - ad-hoc 签名，未做 Developer ID 公证。没有公开发布 GitHub Release，也不合并主分支。
 
 DMG 包含应用、Applications 链接、使用说明和 QQ 组件说明。运行不需要 Docker、Homebrew、
