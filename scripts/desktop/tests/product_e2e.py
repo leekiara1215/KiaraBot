@@ -38,6 +38,13 @@ def wait_reply(fake, text, seconds=30):
 
 def run(data_dir, *, maintenance=True):
     p = product.Product(layout.Layout(data_dir=data_dir))
+    try:
+        _run(p, maintenance=maintenance)
+    finally:
+        p.stop({})
+
+
+def _run(p, *, maintenance):
     if not p.status()['installed']:
         p.install({})
     if not p.status()['running']:

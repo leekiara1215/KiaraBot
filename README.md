@@ -86,13 +86,13 @@ npm --prefix panel run lint && npm --prefix panel test && npm --prefix panel run
 
 完整质量门禁与 CI 说明见 [`docs/spec/ci-gates.md`](docs/spec/ci-gates.md)。
 
-### A2. 启动器开发（W1，非产品安装入口）
+### A2. 历史启动器 CLI 开发（W1，非产品安装入口）
 
 `launcher/` 是 Rust workspace（`core`/`backend`/`cli`）的外层运维/桌面启动器核心，负责环境诊断、
 安装状态机、发布资源校验与生命周期后端。W1 交付核心与只读 CLI（`version`/`doctor`/`status`/
-`install --dry-run`），在 macOS arm64 本机验证；L0 已有 Tauri 2 桌面壳 PoC（`launcher/desktop/`，见
-[启动器模块文档](docs/modules/launcher.md) §16），但**没有安装包、真实 Compose 安装或 Native 后端产品版**，
-不能作为产品安装入口；产品目标见
+`install --dry-run`），在 macOS arm64 本机验证。下列 CLI 仍是历史开发入口，不安装产品。
+`launcher/desktop/` 已从 L0 PoC 扩展为本文顶部的原生内测桌面入口，安装说明以上文为准。
+早期规划见
 [`docs/plans/cross-platform-launcher.md`](docs/plans/cross-platform-launcher.md)，模块边界见
 [`docs/modules/launcher.md`](docs/modules/launcher.md)。
 

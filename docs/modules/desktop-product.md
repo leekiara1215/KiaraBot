@@ -27,6 +27,9 @@ qq-detect/install/start/stop/status/connect/login-view。
   根目录必须plugin.json，拒绝链接、设备、穿越、重复ZIP路径；上限64MiB/4096文件。
   副本存入私有内容寻址目录。内置实例提交有意义默认配置并等待ACK（local前缀、reminder上限、AI模型UUID）；
   未知插件无配置时保留默认行为，不制造配置字段。
+  实例创建后必须确认正式bootstrap投递Delivered才启动Host；否则立即返回
+  plugin_bootstrap_pending及非秘密delivery/instance/installation标识。重新导入同包复用
+  确定性创建幂等key，不创建重复实例。
   版本更新暂停旧实例、登记新不可变包、建立新实例后恢复其他启用插件；已卸载同包重装
   使用新的安装幂等世代，未完成删除时拒绝重装并返回原operation。
 * plugin-enable/disable/uninstall输入 `{id:installation_id}`。删除是正式异步生命周期操作；

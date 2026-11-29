@@ -369,7 +369,18 @@ private:
   FileDescriptor lock_peer(const Binding& binding, const std::string& prefix) {
     const auto name = prefix + ".lock";
     FileDescriptor lock{::openat(binding.directory.get(), name.c_str(),
-                                 O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600)};
+                                 O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK,
+                                 0600)};
+    if (lock.get() >= 0) {
+      // A new inode may inherit its parent's group (notably under macOS /private/tmp).
+      // Normalize only our newly created inode; never repair an existing untrusted lock.
+      if (::fchown(lock.get(), ::geteuid(), ::getegid()) != 0 || ::fchmod(lock.get(), 0600) != 0) {
+        refuse(core::ErrorCode::PermissionDenied);
+      }
+    } else if (errno == EEXIST) {
+      lock = FileDescriptor{::openat(binding.directory.get(), name.c_str(),
+                                     O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)};
+    }
     if (lock.get() < 0) {
       refuse(core::ErrorCode::PermissionDenied);
     }

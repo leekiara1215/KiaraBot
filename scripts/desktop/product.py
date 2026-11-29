@@ -69,6 +69,19 @@ def text(value, name, *, maximum=4096, required=True):
     return value
 
 
+def require_bootstrap_delivery(response):
+    delivery = response.get('delivery') or {}
+    if delivery.get('state') == 'BOOTSTRAP_DELIVERY_DELIVERED':
+        return
+    instance = response.get('instance') or {}
+    raise ProductError('plugin_bootstrap_pending',
+                       'Plugin bootstrap delivery is not confirmed; retry this import with the same package',
+                       data={'instance_id': instance.get('instance_id'),
+                             'installation_id': instance.get('installation_id'),
+                             'delivery_id': delivery.get('delivery_id'),
+                             'delivery_state': delivery.get('state', 'BOOTSTRAP_DELIVERY_STATE_UNSPECIFIED')})
+
+
 def private_json(path, fallback):
     result = lm.read_private_json(path, required=False)
     return fallback if result is None else result
@@ -459,6 +472,9 @@ class Product:
         created_instance = client.create_instance(installation_id, host_id=installation.host_id,
                           bootstrap_recipient_id=provision.INSTANCE_RECIPIENT_ID,
                           idempotency_key=str(uuid.uuid5(uuid.NAMESPACE_URL, 'beta-instance:' + installation_id)))
+        # The deterministic create keys survive retries even before the local row is saved.
+        # Never start Host before Control confirms its fixed-recipient credential delivery.
+        require_bootstrap_delivery(created_instance)
         instance = created_instance['instance']
         instance_id = instance['instance_id']
         self.grant([('RESOURCE_INSTANCE', instance_id,

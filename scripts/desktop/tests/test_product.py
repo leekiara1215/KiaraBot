@@ -182,3 +182,42 @@ def test_plugin_diagnostics_filters_content_and_refuses_links(tmp_path, monkeypa
     layout.write_private_file(other, json.dumps(record))
     path.symlink_to(other)
     assert instance.plugin_failure_summaries() == []
+
+
+@pytest.mark.parametrize('state', ['BOOTSTRAP_DELIVERY_PENDING', 'BOOTSTRAP_DELIVERY_UNKNOWN',
+                                   'BOOTSTRAP_DELIVERY_REVOKED', None])
+def test_plugin_import_requires_confirmed_bootstrap_delivery(state):
+    response = {'instance': {'instance_id': 'instance', 'installation_id': 'installation'},
+                'delivery': {'delivery_id': 'delivery', 'secret': 'never-export'}}
+    if state:
+        response['delivery']['state'] = state
+    with pytest.raises(product.ProductError) as failure:
+        product.require_bootstrap_delivery(response)
+    assert failure.value.code == 'plugin_bootstrap_pending'
+    assert failure.value.data['instance_id'] == 'instance'
+    assert failure.value.data['delivery_id'] == 'delivery'
+    assert 'secret' not in failure.value.data
+    response['delivery']['state'] = 'BOOTSTRAP_DELIVERY_DELIVERED'
+    assert product.require_bootstrap_delivery(response) is None
+
+
+def test_e2e_cleanup_covers_early_install_failure(tmp_path):
+    import importlib.util
+    import types
+    path = Path(__file__).with_name('product_e2e.py')
+    spec = importlib.util.spec_from_file_location('product_e2e_cleanup', path)
+    driver = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(driver)
+    stopped = []
+    class FailedInstall:
+        def status(self):
+            return {'installed': False}
+        def install(self, payload):
+            raise RuntimeError('install failed')
+        def stop(self, payload):
+            stopped.append(True)
+    driver.product = types.SimpleNamespace(Product=lambda selected: FailedInstall())
+    driver.layout = layout
+    with pytest.raises(RuntimeError, match='install failed'):
+        driver.run(tmp_path)
+    assert stopped == [True]

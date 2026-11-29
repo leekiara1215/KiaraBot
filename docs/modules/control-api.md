@@ -205,3 +205,8 @@
 - 冻结 bootstrap 契约无 delivery cancel 入口，只能靠显式 reissue、同键重放与状态查询收敛；
   reference 路径（同进程 `IControlApplication`/SQLite/reference WS）保留但带 `reference` label，
   不能作为目标进程验收证据。
+
+内置文件凭据投递在新建peer锁时使用O_EXCL确认创建者，再显式设置当前进程UID/GID和0600，
+兼容macOS临时目录继承不同组及严格umask。已有锁仍需原有owner/group/mode/nlink检查，
+不会静默修复不安全锁或绕过未知投递状态。回归见secret_delivery_test.cpp的
+newly_created_lock_ownership（实际bootstrap投递、既有不安全权限/组拒绝）。
