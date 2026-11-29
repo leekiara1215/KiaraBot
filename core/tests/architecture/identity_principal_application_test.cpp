@@ -15,6 +15,7 @@
 
 #include "kiarabot/core/application/target/identity_principal_application.hpp"
 #include "kiarabot/core/domain/target/identity_credential_rules.hpp"
+#include "kiarabot/core/domain/target/identity_policy.hpp"
 #include "kiarabot/core/domain/target/identity_state_rules.hpp"
 
 namespace t = kiarabot::core::target;
@@ -89,6 +90,7 @@ struct Store {
   bool fail_audit = false;
   bool fail_receipt_insert = false;
   bool fail_secret_receipt_insert = false;
+  bool fail_authorization_save = false;
   int commits = 0;
   int rollbacks = 0;
 };
@@ -251,7 +253,18 @@ public:
     }
     return std::optional<t::AuthorizationState>{found->second};
   }
-  t::Status save(const t::AuthorizationState&, std::optional<t::ResourceVersion>) override {
+  t::Status save(const t::AuthorizationState& value,
+                 std::optional<t::ResourceVersion> expected) override {
+    if (store_.fail_authorization_save) {
+      return t::rejected(t::ErrorCode::UpstreamUnavailable, t::Recovery::Backoff);
+    }
+    const auto found = store_.authorizations.find(value.subject);
+    if ((!expected && found != store_.authorizations.end()) ||
+        (expected &&
+         (found == store_.authorizations.end() || found->second.version != *expected))) {
+      return t::rejected(t::ErrorCode::Conflict, t::Recovery::ReadCurrent);
+    }
+    store_.authorizations[value.subject] = value;
     return std::monostate{};
   }
 
@@ -787,6 +800,10 @@ int main() {
     check(fixture.store().principals.size() == 2 && fixture.store().credential_heads.size() == 2 &&
               fixture.store().audits.size() == 1 && fixture.store().receipts.size() == 1,
           "registration writes principal/credential/audit/receipt once");
+    const auto& authorization = fixture.store().authorizations.at(snapshot.principal.id);
+    check(authorization.subject == snapshot.principal.id && authorization.version.value == 1 &&
+              !authorization.invalidation_dirty && fixture.store().authorizations.size() == 2,
+          "registration atomically initializes an empty authorization watermark");
     const auto& stored = fixture.store().credential_heads.at(snapshot.initial_credential.ref.id);
     const auto* material = std::get_if<t::PendingCredentialMaterial>(&stored.material);
     check(material && material->kind == t::CredentialKind::WorkloadBootstrap &&
@@ -805,11 +822,64 @@ int main() {
               original.initial_credential.ref == repeated.initial_credential.ref,
           "registration replay returns the original snapshot");
     check(fixture.store().principals.size() == 2 && fixture.store().receipts.size() == 1 &&
-              fixture.store().audits.size() == 1,
-          "registration replay adds no principal/receipt/audit");
+              fixture.store().audits.size() == 1 && fixture.store().authorizations.size() == 2 &&
+              fixture.store().authorizations.at(original.principal.id).version.value == 1,
+          "registration replay adds no principal/receipt/audit or authorization version");
     auto changed = fixture.registration(kAdapterResource, {t::Service::Runtime});
     check(failure_is(fixture.application().register_principal(changed), t::ErrorCode::Conflict),
           "registration replay with changed content conflicts");
+  }
+  {
+    // Real plugin registration/activation must be usable by the ordinary exact-assignment
+    // application, while still granting nothing implicitly to the newly active subject.
+    Fixture fixture;
+    const t::ResourceRef instance{t::ResourceKind::Instance,
+                                  {"11111111-1111-4111-8111-111111111111"}};
+    fixture.store().assignments.push_back(
+        t::ExactAssignment{{"plugin-management"},
+                           kActor,
+                           {},
+                           {{t::Permission::IdentityPrincipalManage, instance}},
+                           {1}});
+    const auto assignments = fixture.store().assignments.size();
+    auto registered = fixture.application().register_principal(
+        fixture.registration(instance, {t::Service::Runtime}, t::PrincipalKind::Plugin));
+    check(!std::holds_alternative<t::Failure>(registered), "plugin identity registration failed");
+    const auto snapshot = std::get<t::RegisteredPrincipalSnapshot>(registered);
+    auto activated = fixture.application().rotate_credential({fixture.context("activate-plugin"),
+                                                              fixture.peer(),
+                                                              snapshot.initial_credential.ref.id,
+                                                              {1}});
+    check(!std::holds_alternative<t::Failure>(activated), "plugin identity activation failed");
+    const auto& principal = fixture.store().principals.at(snapshot.principal.id);
+    check(principal.state == t::LifecycleState::Active &&
+              fixture.store().authorizations.at(principal.id).version.value == 1 &&
+              fixture.store().assignments.size() == assignments,
+          "activation lost its watermark or added implicit assignments");
+    check(failure_is(t::authorize_exact(principal, t::Permission::ResourceRead, instance,
+                                        fixture.store().assignments),
+                     t::ErrorCode::PermissionDenied),
+          "newly activated plugin unexpectedly received a default resource permission");
+  }
+  for (const int failure_stage : {0, 1, 2}) {
+    Fixture fixture;
+    fixture.store().fail_authorization_save = failure_stage == 0;
+    fixture.store().fail_receipt_insert = failure_stage == 1;
+    fixture.store().fail_audit = failure_stage == 2;
+    check(std::holds_alternative<t::Failure>(
+              fixture.application().register_principal(fixture.registration())),
+          "registration dependency failure was hidden");
+    check(fixture.store().principals.size() == 1 && fixture.store().credential_heads.size() == 1 &&
+              fixture.store().authorizations.size() == 1 && fixture.store().receipts.empty() &&
+              fixture.store().audits.empty() && fixture.store().commits == 0,
+          "failed registration leaked partial principal/credential/authorization state");
+    fixture.store().fail_authorization_save = false;
+    fixture.store().fail_receipt_insert = false;
+    fixture.store().fail_audit = false;
+    check(!std::holds_alternative<t::Failure>(
+              fixture.application().register_principal(fixture.registration())) &&
+              fixture.store().principals.size() == 2 && fixture.store().authorizations.size() == 2,
+          "registration could not recover after an atomic rollback");
   }
   {
     Fixture fixture;

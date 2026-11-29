@@ -1,0 +1,72 @@
+# 随附插件
+
+## 边界与任务范围
+
+`plugins/local-reply`、`plugins/ai-reply`、`plugins/reminder` 是可替换的进程外插件，
+由产品安装入口导入并交给 Plugin Host 管理。它们只使用 Python SDK；账号绑定、事件分发、
+权限、模型凭据和任务调度分别留在所属服务，插件不访问 OneBot、数据库或模型供应商 HTTP。
+本轮允许修改 AI/Reminder 插件、其测试与本文；产品部署修复由启动器模块负责。
+
+契约唯一来源仍是 `proto/`，本轮不改变协议。SDK 行为见
+[Plugin SDK](plugin-sdk.md)，模型与任务所有权分别见[Model](model.md)、
+[Scheduler](scheduler.md)。本文补充随附插件的用户命令与实际验收，避免把模拟平台测试
+误称为真实 QQ 或外部付费模型验收。
+
+## 命令与行为
+
+- 固定回复：收到文本后回复已配置的前缀和原文，用于先验证消息闭环。
+- AI 回复：`/ai <问题>` 通过模型网关请求非流式回答；配置键 `model` 指定 Model 资源 UUID，产品保存模型时自动下发；插件独立使用时需显式设置。
+  未配置沿用示例占位值 `default`（不可用于生产调用），空值或超过 128 字符会拒绝并保留旧配置。处理前在插件命名
+  空间记录事件；调用结果未知时保留未完成记录，不自动重复调用供应商。模型配置保存本身
+  不调用供应商；真实使用需配置对应模型和授权。
+- 提醒：`/remind <秒数> <正文>` 创建一次性任务；`/remind status <task_id>` 查询状态；
+  `/remind cancel <task_id>` 申请取消尚未交接的任务。到期事件由 Scheduler 交给 Runtime，
+  插件再通过 SDK Action 回复。终态 COMPLETED 仅表示 Runtime 已接收触发事件，不能单独
+  证明 QQ 消息已送达。当前秒数上限默认 86400，可由插件配置 `max_seconds` 调整。
+
+提醒插件的任务状态枚举从 `common_pb2.ScheduledTaskState` 读取；插件帧仍使用
+`plugins_pb2.TaskResponse`。任务与 Action 幂等键使用字母、数字和连字符，遵循 SDK 的
+公开参数校验；同一个事件生成同一个任务标识、幂等键和到期时间。时间由消息事件的
+`occurred_at` 加指定秒数确定，重试不向后延长提醒；过期请求由 Scheduler 拒绝。
+
+## 验证
+
+提醒单测使用真实生成协议与 SDK 参数验证，测试替身只替代事件处理上下文：
+
+```sh
+PYTHONPATH="$PWD/sdk/python/src:$PWD/sdk/python/build/generated:$PWD/plugins/reminder" \
+  sdk/python/.venv/bin/python -m pytest -q plugins/reminder/tests/test_reminder.py
+```
+
+2026-11-29：8 项通过，包括创建、幂等键稳定与 SDK 格式校验、参数拒绝、查询/取消、
+到期 Action、配置与无关事件，以及真实无消息目标的 TimerTrigger 和非法 payload 拒绝。真实 Core/SDK/Host 与本地模拟供应商/OneBot 的集成验收
+结果随本次交付记录；真实 QQ 扫码收发和外部供应商收费调用由用户验收。
+
+AI 测试位于 `plugins/ai-reply/tests`，在上述 `PYTHONPATH` 增加
+`$PWD/plugins/ai-reply` 后执行。4 项通过：模型标识下发、重复事件复用已保存回答、
+未知调用结果不重复请求、拒绝配置保持旧值与无关事件。
+
+完整 SDK 与随附插件组合验证：222 项通过、23 项跳过。跳过项是测试中原有的 reference
+闭环/Model 延后项；它们不计作已验证。
+本轮真实生产链路另用隔离实例执行，不能用上述跳过项替代结果。
+
+可重复执行的本机生产链路入口：
+
+```sh
+adapters/nonebot/.venv/bin/python scripts/desktop/tests/product_model_tasks_e2e.py \
+  --data-dir "$PWD/build/beta-features-test" --port-base 57100 \
+  --report "$PWD/build/beta-features-test-report.json"
+```
+
+脚本拒绝接管未由该测试创建的非空实例；模拟层只替代供应商 HTTP 与 OneBot 网络。
+Model 配置、插件导入/配置、账号绑定和运行使用产品入口，Core/SDK/Host/数据库均真实运行。
+验证显示名称与 Model UUID 的正确绑定、真实模型请求与回复、重复平台事件不重复请求，以及提醒创建/到期回复/
+状态查询。退出清理自有服务；失败记录稳定错误并返回非零。该脚本不读取个人 QQ 或模型凭据。
+
+提醒任务 payload 是插件私有的版本化回复模板，只保存统一协议的 source、subject、
+conversation 和文本。Scheduler/Core 不解释该业务 payload；TimerTrigger 不携带原始
+消息目标，插件从模板恢复并由 Core 重新检查 Action 权限。owner 字段是实例 UUID，
+不与插件类型名比较；配置 fence 有实例时额外核对，其他情况依赖 Core 的已认证 owner 路由。
+
+同包验证可指定 `--resource-root <App>/Contents/Resources/runtime`，使用该包的 Python
+运行此脚本；驱动在导入前选定资源根并断言所有产品模块来源，避免误用开发源码。

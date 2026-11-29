@@ -267,6 +267,24 @@ def timestamp(seconds=30):
     return value
 
 
+def activate_registered_principal(stub, registered, identity_database):
+    """Exercise official activation; inspect, never synthesize, its initial watermark."""
+    from kiarabot.v1 import identity_pb2
+    principal = registered.principal.principal_id
+    require(bool(principal), 'instance principal registration')
+    rows = run_sql(identity_database,
+                   "SELECT count(*) FROM kiarabot.authorizations WHERE subject='" +
+                   principal + "' AND version=1 AND NOT invalidation_dirty;")
+    require(rows.strip() == '1', 'registration atomically initialized empty authorization version')
+    delivery = stub.RotateCredential(identity_pb2.IdentityRotateCredentialRequest(
+        context=context(), credential_id=registered.initial_credential.credential_id,
+        expected_version=registered.initial_credential.version), timeout=10).delivery
+    require(delivery.version == registered.initial_credential.version + 1 and delivery.new_secret,
+            'official instance principal activation')
+    delivery.ClearField('new_secret')
+    return principal
+
+
 def context(seconds=30, delegation=''):
     from kiarabot.v1 import platform_pb2
     value = platform_pb2.RequestContext(
@@ -482,10 +500,7 @@ def scenario(root, port, pg_bin, binaries):
             instance_principal = registered.principal.principal_id
             require(bool(instance_principal), 'instance principal registration')
             identity_sql = postgres(root, pg_bin, port, 'p03_identity')
-            run_sql(identity_sql, "UPDATE kiarabot.principals SET state=0 WHERE id='" +
-                    instance_principal + "'; "
-                    "INSERT INTO kiarabot.authorizations(subject,version,invalidation_dirty) "
-                    "VALUES('" + instance_principal + "',1,false) ON CONFLICT (subject) DO NOTHING;")
+            activate_registered_principal(identity_stub, registered, identity_sql)
 
             scope = [platform_pb2.ResourceRef(kind=platform_pb2.RESOURCE_INSTANCE, id=instance_id),
                      platform_pb2.ResourceRef(kind=platform_pb2.RESOURCE_INSTALLATION,

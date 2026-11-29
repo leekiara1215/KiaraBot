@@ -755,3 +755,14 @@ SHA256/SHA512、MIT及三个许可/源文件hash，配置只下载到build缓存
 许可随构建准备并可独立安装：`cmake --install build/full-locked --component model-streaming-licenses
 --prefix <staging>`，目标目录为share/kiarabot/licenses/eventsource-c，含MIT LICENSE和锁定来源
 provenance.json，供打包与后续SBOM使用。本轮不修改整套发布流水线，不进行发布。
+
+## macOS Beta 构建入口（2026-11-29）
+
+本轮实际恢复的 Rust stable 为 1.100.1；Cargo.lock 固定 crate，Rust 仅用于构建。
+Python 随包归档另以 `deploy/desktop/python-runtime.lock.json` 固定版本、大小与SHA-256，
+并从适配器 uv.lock 安装 hash 校验的生产 wheel；不复制开发 venv。C++ 使用现有
+full-locked 依赖树。最终构建与命令结果见 [内测交付记录](../plans/macos-beta-delivery.md)。
+
+`python3 scripts/package/macos_beta.py` 组装 app/DMG；源码包不含运行数据库或私钥。
+minimum macOS 必须按最终 Mach-O 的 LC_BUILD_VERSION 验证，本轮是 27.2，不能沿用
+PoC 的 13.0。签名/重定位/最小环境检查见 [打包说明](../modules/desktop-packaging.md)。

@@ -122,7 +122,8 @@ struct SchedulerRuntimePeerMaterial {
   std::string certificate_sha256;
   std::string instance_id;
   std::string installation_id;
-  std::string account_id;
+  // Lifecycle-only ListTasks/CancelTask may precede the first account connection.
+  std::optional<std::string> account_id;
   std::vector<std::string> permissions;
 };
 // Runtime-only BOOT-02: exact offline enrollment of the Control platform peer allowed to report or

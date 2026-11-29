@@ -15,6 +15,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -86,6 +87,9 @@ struct Store {
   bool fail_commit = false;
   bool unknown_commit = false;
   bool accept_timer_events = false;
+  bool probe_bridge_claims = false;
+  bool fail_config_save = false;
+  int bridge_claims = 0;
   std::optional<t::EventRecord> timer_event;
   int commits = 0;
   int rollbacks = 0;
@@ -195,6 +199,11 @@ public:
   t::Status save(const Value& value, std::optional<t::ResourceVersion> expected) override {
     if (store_.fail_writes) {
       return failure(t::ErrorCode::UpstreamUnavailable);
+    }
+    if constexpr (std::is_same_v<Value, t::InstanceConfiguration>) {
+      if (store_.fail_config_save) {
+        return failure(t::ErrorCode::UpstreamUnavailable);
+      }
     }
     auto& rows = table<Value>(store_);
     const auto key = record_key(value);
@@ -418,6 +427,10 @@ public:
     return result;
   }
   t::Outcome<std::vector<t::DeliveryClaim>> claim(const t::DeliveryClaimRequest&) override {
+    if (store_.probe_bridge_claims) {
+      ++store_.bridge_claims;
+      return std::vector<t::DeliveryClaim>{};
+    }
     return failure(t::ErrorCode::CapabilityNotSupported);
   }
   t::Outcome<std::optional<t::DeliveryAttempt>> find_attempt(const t::InstanceId&, std::string_view,
@@ -432,9 +445,15 @@ public:
     return failure(t::ErrorCode::CapabilityNotSupported);
   }
   t::Outcome<t::DeliverySweep> sweep(t::TimePoint, const t::RetryPolicy&, double) override {
+    if (store_.probe_bridge_claims) {
+      return t::DeliverySweep{};
+    }
     return failure(t::ErrorCode::CapabilityNotSupported);
   }
   t::Outcome<std::size_t> recover(t::TimePoint, const t::RetryPolicy&, double) override {
+    if (store_.probe_bridge_claims) {
+      return std::size_t{0};
+    }
     return failure(t::ErrorCode::CapabilityNotSupported);
   }
   t::Outcome<std::vector<t::DeadLetter>> list_dead_letters(const std::optional<t::InstanceId>&,
@@ -561,6 +580,21 @@ public:
     return found == store_.host_commands.end()
                ? std::optional<t::HostCommandOutboxRecord>{}
                : std::optional<t::HostCommandOutboxRecord>{found->second};
+  }
+  t::Outcome<std::optional<t::HostCommandOutboxRecord>>
+  latest_stop(const std::string& host, const std::string& instance,
+              std::uint64_t generation) override {
+    std::optional<t::HostCommandOutboxRecord> result;
+    for (const auto& [key, value] : store_.host_commands) {
+      (void)key;
+      if (value.host_id == host && value.instance_id == instance &&
+          value.execution_generation == generation &&
+          value.kind == t::HostCommandKind::StopExecution &&
+          (!result || value.created_at >= result->created_at)) {
+        result = value;
+      }
+    }
+    return result;
   }
   t::Status mark_dispatched(const std::string& command_id, std::uint64_t, std::string_view,
                             t::TimePoint) override {
@@ -1003,9 +1037,13 @@ public:
       return failure(t::ErrorCode::UpstreamUnavailable);
     }
     t::Sha256Digest digest;
-    for (std::size_t index = 0; index < digest.bytes.size(); ++index) {
-      digest.bytes[index] = static_cast<std::byte>(
-          ~(index < value.size() ? static_cast<unsigned char>(value[index]) : 0U));
+    // Include the whole input: Host snapshots share a long instance-id prefix.
+    // A prefix-only fake hid distinct Apply and Stop commands behind one key.
+    for (std::size_t index = 0; index < value.size(); ++index) {
+      const auto slot = index % digest.bytes.size();
+      digest.bytes[slot] = static_cast<std::byte>(
+          (std::to_integer<unsigned int>(digest.bytes[slot]) * 31U) ^
+          static_cast<unsigned char>(value[index]) ^ (index / digest.bytes.size()));
     }
     return digest;
   }
@@ -1484,9 +1522,38 @@ void installation_instance_flow(Harness& harness) {
   subsequently_running.context = context("runtime.set_desired_state", digest(62));
   subsequently_running.context.expected_version = t::ResourceVersion{3};
   subsequently_running.desired = t::DesiredState::Running;
+  auto& managed = harness.store.instances[id.value];
+  managed.current = t::Fence{id,
+                             t::RuntimeEpoch{"epoch"},
+                             t::ExecutionId{"execution"},
+                             t::ExecutionGeneration{1},
+                             t::ConnectionId{"connection"},
+                             t::ConnectionGeneration{1}};
+  check(failure_is(harness.application->apply_desired_state(subsequently_running),
+                   t::ErrorCode::Conflict),
+        "managed restart without a confirmed stop was accepted");
+  for (auto& [key, command] : harness.store.host_commands) {
+    (void)key;
+    if (command.kind == t::HostCommandKind::StopExecution) {
+      command.state = t::HostCommandDeliveryState::Receipted;
+      command.receipt_persisted = true;
+      command.receipt_outcome = t::ExecutionOutcome::Unknown;
+    }
+  }
+  check(failure_is(harness.application->apply_desired_state(subsequently_running),
+                   t::ErrorCode::Conflict),
+        "managed restart with an unknown stop outcome was accepted");
+  for (auto& [key, command] : harness.store.host_commands) {
+    (void)key;
+    if (command.kind == t::HostCommandKind::StopExecution) {
+      command.receipt_outcome = t::ExecutionOutcome::KnownSucceeded;
+    }
+  }
   check(std::holds_alternative<t::InstanceMutation>(
             harness.application->apply_desired_state(subsequently_running)),
         "subsequent desired state did not commit");
+  check(harness.store.instances[id.value].current->execution_generation.value == 2,
+        "confirmed managed restart did not advance the execution generation");
   harness.store.now += std::chrono::seconds{1};
   config.context.request_id = context("retry", digest(23)).request_id;
   config.context.trace_id = context("retry", digest(23)).trace_id;
@@ -2082,6 +2149,226 @@ void bridge_flow() {
         "old plugin connection accepted after reconnect");
 }
 
+// Exercise the real bridge/config application and transactional repositories. The event port
+// records claim admission only; it does not simulate config decisions or application ACKs.
+void bridge_config_flow() {
+  Harness harness;
+  harness.store.transactional = true;
+  harness.store.probe_bridge_claims = true;
+  const t::InstallationId installation{"44444444-4444-4444-8444-444444444444"};
+  harness.store.installations[installation.value] = {installation,
+                                                     t::ResourceId{"plugin.type"},
+                                                     t::ResourceVersion{1},
+                                                     t::LifecycleState::Active,
+                                                     {}};
+  t::CreateInstanceRequest create{
+      context("runtime.create_instance", digest(180)), installation, std::nullopt, true, {}};
+  auto created = harness.application->create_instance(create);
+  check(std::holds_alternative<t::InstanceCreation>(created), "config fixture instance creation");
+  const auto creation = std::get<t::InstanceCreation>(created);
+  check(creation.bootstrap_credential.has_value(), "config fixture bootstrap missing");
+  const auto instance = creation.instance.id;
+  auto built = t::make_runtime_bridge_application({harness.factory,
+                                                   harness.ids,
+                                                   harness.secrets,
+                                                   *harness.application,
+                                                   nullptr,
+                                                   {"plugin.config.v1"}});
+  check(std::holds_alternative<std::unique_ptr<t::RuntimeBridgeApplication>>(built),
+        "config fixture bridge construction");
+  auto bridge = std::move(std::get<std::unique_ptr<t::RuntimeBridgeApplication>>(built));
+  t::BridgePluginRegistration registration;
+  registration.request_id = "config-register-test";
+  registration.instance_id = instance.value;
+  registration.manifest = {"plugin.test",
+                           "Plugin",
+                           "1.0.0",
+                           "kiarabot.plugin.v1",
+                           "python-rpc",
+                           "module:factory",
+                           "process",
+                           "{}",
+                           false,
+                           {"event.message.received"},
+                           {"message.read"},
+                           {}};
+  registration.supported_features = {"plugin.config.v1"};
+  registration.installation_id = installation;
+  registration.bearer_credential = *creation.bootstrap_credential;
+  auto reconnect = [&]() {
+    auto registered = bridge->register_plugin(registration);
+    check(std::holds_alternative<t::BridgeRegistrationResult>(registered),
+          "config fixture registration");
+    auto result = std::get<t::BridgeRegistrationResult>(registered);
+    check(std::holds_alternative<std::monostate>(bridge->attach_plugin_delivery(
+              instance, result.authorization.fence.connection_generation,
+              [](const t::EventRecord&, const t::DeliveryAttempt&, std::string_view) -> t::Status {
+                return std::monostate{};
+              })),
+          "config fixture event sink attachment");
+    return result;
+  };
+  auto check_claims = [&](bool allowed, const char* scenario) {
+    const auto before = harness.store.bridge_claims;
+    check(std::holds_alternative<std::monostate>(bridge->maintenance()),
+          "config maintenance failed before event claim admission");
+    check(harness.store.bridge_claims == before + (allowed ? 1 : 0), scenario);
+  };
+  auto update = [&](std::uint8_t seed) {
+    t::UpdateConfigRequest request{
+        context("runtime.update_config", digest(seed)), instance, {std::byte{seed}}};
+    request.context.expected_version = harness.store.instances.at(instance.value).version;
+    auto result = harness.application->update_config(request);
+    check(std::holds_alternative<t::ConfigMutation>(result), "config desired update failed");
+    return std::get<t::ConfigMutation>(result).config.desired_version.value;
+  };
+  auto prepare = [&](const t::BridgeRegistrationResult& session) {
+    auto result =
+        bridge->prepare_plugin_config(session.authorization.fence, session.desired_config_version);
+    check(std::holds_alternative<std::optional<t::InstanceConfiguration>>(result) &&
+              std::get<std::optional<t::InstanceConfiguration>>(result).has_value(),
+          "config delivery was not prepared");
+    return *std::get<std::optional<t::InstanceConfiguration>>(result);
+  };
+  auto ack = [&](const t::BridgeRegistrationResult& session,
+                 const t::InstanceConfiguration& delivery, bool accepted,
+                 std::optional<t::ErrorCode> error = std::nullopt) {
+    return bridge->acknowledge_plugin_config(session.authorization.fence,
+                                             delivery.desired_version.value, delivery.delivery_id,
+                                             accepted, error);
+  };
+
+  auto session = reconnect();
+  const auto absent =
+      bridge->prepare_plugin_config(session.authorization.fence, session.desired_config_version);
+  check(std::holds_alternative<std::optional<t::InstanceConfiguration>>(absent) &&
+            !std::get<std::optional<t::InstanceConfiguration>>(absent),
+        "unconfigured instance invented a delivery");
+  check_claims(true, "unconfigured existing plugin must retain default-config behavior");
+  const auto first_version = update(181);
+  const auto deferred =
+      bridge->prepare_plugin_config(session.authorization.fence, session.desired_config_version);
+  check(std::holds_alternative<std::optional<t::InstanceConfiguration>>(deferred) &&
+            !std::get<std::optional<t::InstanceConfiguration>>(deferred),
+        "configuration above registration snapshot was delivered");
+  check_claims(false, "new desired configuration claimed events before reconnect/ACK");
+
+  session = reconnect();
+  const auto first = prepare(session);
+  check(first.desired_version.value == first_version && !first.delivery_id.empty() && first.fence,
+        "prepared config lost desired version/fence/delivery identity");
+  const auto before_repeat = harness.store.configs.at(instance.value).version;
+  const auto repeated = prepare(session);
+  check(first.delivery_id == repeated.delivery_id && first.fence == repeated.fence &&
+            harness.store.configs.at(instance.value).version == before_repeat,
+        "pending delivery retry changed durable identity/version");
+  check_claims(false, "Pending config claimed events");
+
+  // A stale delivery/version and an altered execution fence never mutate either projection.
+  check(failure_is(bridge->acknowledge_plugin_config(session.authorization.fence, first_version + 1,
+                                                     first.delivery_id, true, {}),
+                   t::ErrorCode::Conflict),
+        "future config ACK was accepted");
+  check(failure_is(bridge->acknowledge_plugin_config(session.authorization.fence, first_version,
+                                                     "wrong-delivery", true, {}),
+                   t::ErrorCode::Conflict),
+        "foreign delivery ACK was accepted");
+  auto foreign_fence = session.authorization.fence;
+  ++foreign_fence.execution_generation.value;
+  check(std::holds_alternative<t::Failure>(bridge->acknowledge_plugin_config(
+            foreign_fence, first_version, first.delivery_id, true, {})),
+        "foreign execution fence ACK was accepted");
+  check(harness.store.configs.at(instance.value).version == before_repeat,
+        "malformed/stale ACK mutated configuration");
+
+  const auto before_ack = harness.store.instances.at(instance.value);
+  harness.store.fail_config_save = true;
+  check(failure_is(ack(session, first, true), t::ErrorCode::UpstreamUnavailable),
+        "configuration save failure was hidden");
+  harness.store.fail_config_save = false;
+  check(harness.store.instances.at(instance.value).version == before_ack.version &&
+            harness.store.instances.at(instance.value).applied_config_version ==
+                before_ack.applied_config_version &&
+            harness.store.configs.at(instance.value).apply_state == t::ConfigApplyState::Pending,
+        "failed configuration write leaked instance applied evidence outside the transaction");
+  harness.store.unknown_commit = true;
+  harness.store.unknown_commit_persisted = false;
+  check(failure_is(ack(session, first, true), t::ErrorCode::Conflict),
+        "unknown uncommitted configuration ACK claimed success");
+  harness.store.unknown_commit = false;
+  check(harness.store.instances.at(instance.value).version == before_ack.version &&
+            harness.store.configs.at(instance.value).apply_state == t::ConfigApplyState::Pending,
+        "unknown uncommitted ACK leaked applied evidence");
+  check(std::holds_alternative<std::monostate>(ack(session, first, true)),
+        "current config ACK failed");
+  check(harness.store.configs.at(instance.value).applied_version.value == first_version &&
+            harness.store.instances.at(instance.value).applied_config_version.value ==
+                first_version,
+        "successful ACK did not atomically advance both applied projections");
+  const auto applied_config = harness.store.configs.at(instance.value);
+  const auto applied_instance = harness.store.instances.at(instance.value);
+  check(std::holds_alternative<std::monostate>(ack(session, first, true)) &&
+            harness.store.configs.at(instance.value).version == applied_config.version &&
+            harness.store.instances.at(instance.value).version == applied_instance.version,
+        "duplicate applied ACK rewrote durable versions");
+  check(
+      failure_is(ack(session, first, false, t::ErrorCode::InvalidArgument), t::ErrorCode::Conflict),
+      "conflicting ACK changed an applied delivery");
+  check_claims(true, "current-fence Applied config did not admit events");
+
+  // A fresh process has no successful in-memory snapshot, even when desired == historical applied.
+  const auto previous_session = session;
+  session = reconnect();
+  check_claims(false, "same-version reconnect claimed events before fresh config application");
+  const auto restarted = prepare(session);
+  check(restarted.delivery_id != first.delivery_id, "new connection reused old config delivery");
+  check_claims(false,
+               "same-version Pending restart claimed events using historical applied version");
+  check(std::holds_alternative<t::Failure>(ack(previous_session, first, true)),
+        "old connection ACK overwrote the current config delivery");
+  check(std::holds_alternative<std::monostate>(
+            ack(session, restarted, false, t::ErrorCode::InvalidArgument)),
+        "current config rejection failed");
+  const auto rejected = harness.store.configs.at(instance.value);
+  const auto rejected_instance = harness.store.instances.at(instance.value);
+  check(rejected.apply_state == t::ConfigApplyState::Rejected &&
+            rejected.error == t::ErrorCode::InvalidArgument &&
+            rejected.applied_version == applied_config.applied_version,
+        "Rejected config advanced or discarded historical applied evidence");
+  check_claims(false, "same-version Rejected restart admitted events with unconfigured memory");
+  check(std::holds_alternative<std::monostate>(
+            ack(session, restarted, false, t::ErrorCode::InvalidArgument)) &&
+            harness.store.configs.at(instance.value).version == rejected.version &&
+            harness.store.instances.at(instance.value).version == rejected_instance.version,
+        "duplicate rejected ACK rewrote durable versions");
+  check(failure_is(ack(session, restarted, true), t::ErrorCode::Conflict) &&
+            failure_is(ack(session, restarted, false, t::ErrorCode::Internal),
+                       t::ErrorCode::Conflict),
+        "contradictory retry overwrote the first config disposition");
+
+  // Desired updates invalidate an in-flight ACK; an Unknown committed ACK remains retryable.
+  const auto recovery_version = update(182);
+  check(failure_is(ack(session, restarted, false, t::ErrorCode::InvalidArgument),
+                   t::ErrorCode::Conflict),
+        "old desired-version ACK overwrote a newer desired configuration");
+  session = reconnect();
+  const auto recovery = prepare(session);
+  check(recovery.desired_version.value == recovery_version, "recovery config version lost");
+  harness.store.unknown_commit = true;
+  harness.store.unknown_commit_persisted = true;
+  check(failure_is(ack(session, recovery, true), t::ErrorCode::Conflict),
+        "unknown committed ACK fabricated certainty");
+  harness.store.unknown_commit = false;
+  const auto committed_config = harness.store.configs.at(instance.value);
+  const auto committed_instance = harness.store.instances.at(instance.value);
+  check(std::holds_alternative<std::monostate>(ack(session, recovery, true)) &&
+            harness.store.configs.at(instance.value).version == committed_config.version &&
+            harness.store.instances.at(instance.value).version == committed_instance.version,
+        "retry after unknown committed ACK applied a second mutation");
+  check_claims(true, "successful recovery did not restore event admission");
+  check(harness.store.open_works == 0, "config lifecycle leaked an open transaction");
+}
+
 void lifecycle_flow(Harness& harness) {
   t::BotAccount account;
   create_account(harness, &account);
@@ -2513,6 +2800,7 @@ void host_command_failure_atomicity_flow() {
 
 int main() {
   bridge_flow();
+  bridge_config_flow();
   adapter_authorization_transaction_flow();
   host_command_failure_atomicity_flow();
   timer_digest_flow();

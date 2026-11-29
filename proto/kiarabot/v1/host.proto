@@ -31,6 +31,9 @@ message ProcessSpec {
   uint64 desired_version = 4;
   DesiredState desired_state = 5;
   bytes package_sha256 = 6;
+  // Empty selects the exact locally deployed profile for package_sha256. In this mode
+  // arguments/environment_names must be empty; the Host uses that profile's fixed argv
+  // and explicit environment allowlist. No remote path or environment value is accepted.
   string launch_profile = 7;
   repeated string arguments = 8;
   repeated string environment_names = 9;

@@ -390,7 +390,9 @@ target::Outcome<platform::ServiceComposition> compose(const platform::ProcessCon
         platform::SchedulerPlatformPeer result;
         result.instance = target::InstanceId{peer.instance_id};
         result.installation = target::InstallationId{peer.installation_id};
-        result.account = target::ResourceId{peer.account_id};
+        if (peer.account_id) {
+          result.account = target::ResourceId{*peer.account_id};
+        }
         for (const auto& permission : peer.permissions) {
           result.task_read = result.task_read || permission == "task.read";
           result.task_schedule = result.task_schedule || permission == "task.schedule";

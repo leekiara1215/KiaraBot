@@ -305,6 +305,15 @@ public:
       if (const auto* error = std::get_if<Failure>(&saved_credential)) {
         return *error;
       }
+      // Every registered subject owns an authorization watermark, even while Disabled and
+      // before its first exact assignment. This grants no permission: the empty assignment
+      // set remains deny-by-default. Persist it atomically with the principal and credential
+      // so activation can be followed by the normal assignment/delegation applications.
+      auto saved_authorization = work.transaction->authorizations().save(
+          AuthorizationState{principal.id, {1}, false}, std::nullopt);
+      if (const auto* error = std::get_if<Failure>(&saved_authorization)) {
+        return *error;
+      }
       auto receipt = work.transaction->receipts().insert(
           CommandReceipt{key, std::get<Sha256Digest>(fingerprint), snapshot, work.now,
                          std::get<TimePoint>(retention)},

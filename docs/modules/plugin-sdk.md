@@ -71,7 +71,7 @@ SDK 自身不持久化任何业务或交付事实；`applied_version`、投递�
 
 事件投递：收到 `CoreToPlugin.event` + `delivery_attempt` 后校验 fence/attempt 形状，30 秒租约内执行 `on_event`（`hook_timeout`）；并行每 10 秒续租（单条在途），总长不超过 300 秒。完成后发送携带该 attempt 的 ACK，并等待 `delivery_receipt`：成功路径只接受 `ACKNOWLEDGED`/`DUPLICATE`，`STALE` 不代表成功、不确认新尝试、不重放旧副作用；receipt 丢失记为未知。`ShutdownNotice` 到达后停止接收新工作，在 `drain_timeout_ms`（受 `io_timeout` 约束）内完成并确认在途事件；drain 正常结束时不再自动重连，只有未收到该帧的流中断才按未知结果重连并重新注册。
 
-配置应用：先校验帧 fence、`config_version`、`version`、`delivery_id`、`apply_timeout_ms`；同一 delivery 重放返回缓存 ACK 且不重复回调。低于已应用版本只做幂等确认；交付版本高于注册返回的 durable desired version 时以 `accepted=false` + `INVALID_ARGUMENT` ACK 且绝不应用。回调成功才更新 `context.config` 与本地 applied 版本；失败只回稳定码并保留上一成功快照。
+内测管理器在配置变更后受控重启插件，新注册快照提供新的 desired version；现有连接不支持热推超出该快照的配置。配置应用：先校验帧 fence、`config_version`、`version`、`delivery_id`、`apply_timeout_ms`；同一 delivery 重放返回缓存 ACK 且不重复回调。低于已应用版本只做幂等确认；交付版本高于注册返回的 durable desired version 时以 `accepted=false` + `INVALID_ARGUMENT` ACK 且绝不应用。回调成功才更新 `context.config` 与本地 applied 版本；失败只回稳定码并保留上一成功快照。
 
 授权轮换：到期前 10 秒发起单飞 refresh；服务端接受后旧材料立即失效，SDK 在响应到达前不发送其他帧，成功后原子替换 proof/refresh 与 generation。refresh 失败、超时或响应丢失都关闭旧流，经仍有效的 bootstrap 重新注册产生新 `connection_generation`，禁止用旧材料猜测结果。
 
@@ -106,6 +106,8 @@ manifest 预检（`validate_manifest`）：`id`/`version` 匹配 `[A-Za-z0-9_.-]
 - 每帧都携带完整 fence 与当前 proof；服务端帧同样校验 fence，失配按认证失败关闭流。
 - `granted_permissions` 是协商后的静态集合，SDK 不缓存也不放大授权；`model.chat`、`storage.namespace`、`task.schedule`、`task.read`、`message.*` 等最终决策都在 Core/Runtime。
 - callbacks 异常转脱敏 `INTERNAL`（不含自由文本）；不把 `retryable` 当作自动重试许可。
+- `on_event` 失败在 SDK 日志输出单行 JSON：`operation=plugin_event_hook`、稳定 `error_code`、各截取前 128 字符并 JSON 转义的 `event_id`/`trace_id`。`PluginError` 保留稳定错误码，普通异常记为 `INTERNAL`，不响应取消的超时记为 `TIMEOUT`；不记录异常文本、堆栈、事件正文、模型输出或凭据。现有 ACK、receipt、重试与退出语义不变，默认交给 Python logging 的错误输出。
+- 受管 Host 丢弃任意插件 stdout/stderr；部署可通过 `Options.diagnostic_directory` 或显式白名单环境变量 `PLUGIN_DIAGNOSTIC_DIRECTORY` 启用独立诊断落地。必须提供绝对目录及 canonical UUID `instance_id`；目录由部署建立且仅当前用户可访问（0700），SDK 只追加固定上述 JSON 到 `<instance_id>.jsonl`（0600）。目录/文件拒绝符号链接，文件拒绝多硬链接和非普通文件；单文件上限 1MiB，达到上限后截断再写，不产生备份。文件打开、锁定或写入失败均不影响 ACK/重试；此通道不收集插件自由日志。桌面部署目录为私有数据目录的 `logs/plugin-events`，重启受管进程后生效。
 - 进程隔离只是生命周期与故障隔离，不是操作系统安全沙箱；部署需限制插件可见环境与文件系统。
 
 ## 8 错误/失败/恢复语义

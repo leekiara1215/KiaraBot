@@ -458,3 +458,13 @@ P02 起统一 full 构建应覆盖六个生产目标与全部手写翻译单元�
 
 当前实际集成与未通过项见 [并行协调记录](../architecture.md)。
 这些是待接线门槛，无新增 CI 成功、远端合并或生产发布结论。
+
+## macOS 原生内测包门禁（2026-11-29）
+
+原生 Beta 不运行 Docker 发布流程，也不自动创建公开 Release。必须独立执行 C++
+受影响构建/CTest、架构边界与契约、SDK/桌面 Python、panel lint/test/live build、
+Tauri fmt/clippy/test/真实 WKWebView 检查，以及最终包最小 PATH/全新实例的安装、
+启停、受管消息、配置、备份恢复与资源篡改拒绝。打包须通过 Mach-O 依赖审计、
+嵌套 ad-hoc codesign verify 和 hdiutil verify；这些不能替代 Apple 公证。
+真实 QQ/付费 Provider/第二台干净机器分别列明，不用模拟平台推导为已验证。
+本地执行证据见 [内测交付记录](../plans/macos-beta-delivery.md)。

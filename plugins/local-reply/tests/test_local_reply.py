@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common, events_pb2 as events
 from kiarabot_sdk import PluginError
+from kiarabot.v1 import plugins_pb2 as plugins
 
 _spec = importlib.util.spec_from_file_location('local_reply_plugin', Path(__file__).parents[1] / 'main.py')
 _module = importlib.util.module_from_spec(_spec)
@@ -59,6 +60,25 @@ class Context:
 def run(value, context, clock=None):
     now = clock or (lambda: datetime.fromtimestamp(1700000010, timezone.utc))
     asyncio.run(_module.LocalReply(now).on_event(value, context))
+
+
+def test_configured_prefix_applies_only_after_valid_callback():
+    async def scenario():
+        handler = _module.LocalReply(lambda: datetime.fromtimestamp(1700000010, timezone.utc))
+        configuration = plugins.PluginConfig()
+        configuration.values.update({'prefix': '内测：'})
+        await handler.on_config(configuration, Context())
+        first = Context()
+        await handler.on_event(event(), first)
+        assert first.actions[0].send_message.message.plain_text == '内测：你好'
+        configuration.values.update({'prefix': 42})
+        with pytest.raises(PluginError) as failure:
+            await handler.on_config(configuration, Context())
+        assert failure.value.code == common.INVALID_ARGUMENT
+        following = Context()
+        await handler.on_event(event(), following)
+        assert following.actions[0].send_message.message.plain_text == '内测：你好'
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize('kind', [common.ConversationRef.GROUP, common.ConversationRef.PRIVATE])

@@ -118,3 +118,11 @@ kiarabot-plugin-host（core/app/host_main.cpp → host_composition.cpp，run_ser
 - 受管 bootstrap 的自动预置仍是部署 helper/受控交付文件契约，不是 Runtime 直接写 Host 文件；普通一次性 `bootstrap_credential` 响应丢失后只能按原幂等请求恢复或显式 reissue。
 - 观察窗口 600 秒；更早变化只能从 owner journal 或 HostManagement/GetOperation 快照恢复，旧 cursor 会要求 resync。
 - Host 是单机进程事实权威，不是第二套中央业务库；多主机迁移必须在确认旧执行停止或资源隔离后才激活新代次，网络超时不能当作强制接管依据。
+
+## macOS 内测部署 profile 默认值
+
+当 ProcessSpec.launch_profile 为空时，Host 仅根据已登记 package_sha256 选择本地部署 profile；
+此形式必须同时省略 arguments/environment_names，Host 使用配置的固定 argv 与显式环境名单。
+显式 profile 仍须与包一致，未知包摘要、混合默认/显式参数、未登记环境均拒绝。
+名单中的 KIARABOT_INSTANCE_ID 取已校验的命令 instance_id，不接受部署或远端覆盖；
+SDK 用它绑定既有受管实例。该约定不增加 Runtime 的语言依赖，也不允许启动器直接 spawn 插件。

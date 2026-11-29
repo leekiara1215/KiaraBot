@@ -297,6 +297,9 @@ def main(driver, identity=None):
             'account_id': '33333333-3333-4333-8333-333333333333',
             'permissions': ['task.read', 'task.schedule']}
         expect(0, {**scheduler, 'runtime_peers': [runtime_peer]}, service='scheduler')
+        lifecycle_peer = {key: value for key, value in runtime_peer.items()
+                          if key != 'account_id'}
+        expect(0, {**scheduler, 'runtime_peers': [lifecycle_peer]}, service='scheduler')
         for invalid in [
                 {**runtime_peer, 'certificate_sha256': 'AB' * 32},
                 {**runtime_peer, 'certificate_sha256': 'ab'},
@@ -304,7 +307,9 @@ def main(driver, identity=None):
                 {**runtime_peer, 'permissions': []},
                 {**runtime_peer, 'permissions': ['task.read', 'task.read']},
                 {**runtime_peer, 'permissions': ['task.manage']},
-                {k: v for k, v in runtime_peer.items() if k != 'account_id'},
+                {**runtime_peer, 'account_id': ''},
+                {**runtime_peer, 'account_id': None},
+                {**runtime_peer, 'account_id': 'not-a-uuid'},
                 {**runtime_peer, 'extra': True}]:
             expect(2, {**scheduler, 'runtime_peers': [invalid]}, service='scheduler')
         expect(2, {**scheduler, 'runtime_peers': [runtime_peer, runtime_peer]},

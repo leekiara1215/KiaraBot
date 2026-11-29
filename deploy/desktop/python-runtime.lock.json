@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "implementation": "cpython",
+  "version": "3.11.18",
+  "build": "20261026",
+  "platform": "aarch64-apple-darwin",
+  "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261026/cpython-3.11.18%2B20261026-aarch64-apple-darwin-install_only_stripped.tar.gz",
+  "sha256": "f3e1cd83a7f1d70e58b0d69102c18bd6867d2f973068dc5cbfd5822e445c66df",
+  "size": 26776684,
+  "dependencies": "adapters/nonebot/uv.lock",
+  "sdk_compatibility": "sdk/python/uv.lock (grpcio 1.85.0, protobuf 6.33.6)"
+}

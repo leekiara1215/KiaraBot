@@ -4,6 +4,8 @@ import importlib
 import logging
 import math
 import os
+from pathlib import Path
+import sys
 import signal
 
 from kiarabot.v1 import common_pb2 as common
@@ -39,7 +41,9 @@ def options_from_environment(environ=None):
 
     return Options(endpoint, token, tls_root_cert=tls_root,
                    tls_server_name=values.get('PLUGIN_TLS_SERVER_NAME') or None,
-                   instance_id=values.get('PLUGIN_INSTANCE_ID') or None,
+                   instance_id=(values.get('KIARABOT_INSTANCE_ID') or
+                                values.get('PLUGIN_INSTANCE_ID') or None),
+                    diagnostic_directory=values.get('PLUGIN_DIAGNOSTIC_DIRECTORY') or None,
                    io_timeout=seconds('PLUGIN_IO_TIMEOUT', 5.0),
                    hook_timeout=seconds('PLUGIN_HOOK_TIMEOUT', 5.0),
                    heartbeat_interval=seconds('PLUGIN_HEARTBEAT_INTERVAL', 5.0),
@@ -49,7 +53,9 @@ def options_from_environment(environ=None):
 
 async def run(manifest_path):
     try:
+        manifest_path = str(Path(manifest_path).resolve())
         manifest = load_manifest(manifest_path)
+        sys.path.insert(0, str(Path(manifest_path).parent))
         module, factory = manifest.entrypoint.split(':')
         plugin = getattr(importlib.import_module(module), factory)()
         if not isinstance(plugin, Plugin):

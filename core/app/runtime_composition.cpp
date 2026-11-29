@@ -651,7 +651,8 @@ compose_runtime_service(const platform::ProcessConfig& config) {
             // requested flow is unavailable for a connection, and the chain is not advertised by
             // the SDK before its own end-to-end acceptance.
             std::vector<std::string> bridge_features{"plugin.config.v1", "action.result.v1",
-                                                     "host.tasks.v1", "host.model.v1"};
+                                                     "host.storage.v1", "host.tasks.v1",
+                                                     "host.model.v1"};
             if (config.model_endpoint) {
               bridge_features.push_back("host.model.stream.v1");
             }

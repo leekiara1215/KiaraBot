@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "kiarabot/core/application/target/runtime_action_application.hpp"
@@ -231,6 +232,15 @@ public:
   // before downstream I/O; an admitted snapshot is not a reusable connection authorization.
   using BridgePluginProfile = PluginCapabilityProfile;
   virtual Outcome<BridgePluginProfile> plugin_profile(const InstanceId& instance) = 0;
+  // Prepare the persisted configuration for this exact registered fence. Versions
+  // above the registration snapshot wait for a controlled reconnect. Network I/O
+  // happens after commit; the same pending delivery may be retried idempotently.
+  virtual Outcome<std::optional<InstanceConfiguration>>
+  prepare_plugin_config(const BridgeFence& fence, std::uint64_t registered_version) = 0;
+  // Only a matching current delivery/fence/version may advance applied evidence.
+  virtual Status acknowledge_plugin_config(const BridgeFence& fence, std::uint64_t config_version,
+                                           std::string_view delivery_id, bool accepted,
+                                           std::optional<ErrorCode> error) = 0;
   Outcome<BridgePluginProfile> task_profile(const InstanceId& instance,
                                             PluginTaskOperation operation);
   Outcome<BridgePluginProfile> storage_profile(const InstanceId& instance);

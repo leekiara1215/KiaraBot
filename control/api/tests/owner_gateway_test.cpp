@@ -509,11 +509,13 @@ struct FakeOperations final : target::OperationPort {
   wire::OperationState state = wire::OPERATION_RUNNING;
   int calls = 0;
   std::string owner;
+  wire::OperationRef last_reference;
   target::OwnerOutcome<wire::Operation> get(std::string_view owner_value,
                                             const wire::OperationRef& input,
                                             std::string_view delegation) override {
     ++calls;
     owner = std::string{owner_value};
+    last_reference = input;
     require(delegation == "delegation-proof", "operation receives delegation");
     if (failure) {
       return *failure;
@@ -1191,14 +1193,33 @@ void operation_snapshots() {
   require(fixture.operations.owner == "runtime" &&
               fixture.delegation.permission == wire::PERMISSION_RESOURCE_READ,
           "runtime operation delegation");
+  require(fixture.operations.last_reference.owner_service() == "Runtime" &&
+              fixture.operations.last_reference.has_resource() &&
+              fixture.operations.last_reference.resource().kind() == wire::RESOURCE_ACCOUNT &&
+              fixture.operations.last_reference.resource().id() ==
+                  "11111111-1111-4111-8111-111111111111",
+          "runtime operation retains the exact delegated resource identity");
   auto scheduler = fixture.gateway.handle(
       request("GET", "/api/v1/operations/scheduler/op-2?scope=" + scope_json()));
   require(scheduler && scheduler->status == 200 &&
+              fixture.operations.last_reference.owner_service() == "Scheduler" &&
               fixture.delegation.permission == wire::PERMISSION_TASK_READ,
           "scheduler operation uses task.read");
   auto model =
       fixture.gateway.handle(request("GET", "/api/v1/operations/model/op-3?scope=" + scope_json()));
   require(model && model->status == 200, "model operation snapshot");
+  require(fixture.operations.last_reference.owner_service() == "model" &&
+              fixture.operations.last_reference.resource().kind() == wire::RESOURCE_ACCOUNT &&
+              fixture.operations.last_reference.resource().id() ==
+                  "11111111-1111-4111-8111-111111111111",
+          "model operation retains the caller scope rather than inventing another resource");
+  const auto calls_before_multi = fixture.operations.calls;
+  auto multiple = fixture.gateway.handle(request(
+      "GET",
+      "/api/v1/operations/runtime/op-1?scope="
+      R"({"resources":[{"kind":"RESOURCE_INSTANCE","id":"one"},{"kind":"RESOURCE_INSTANCE","id":"two"}]})"));
+  require(multiple && multiple->status == 400 && fixture.operations.calls == calls_before_multi,
+          "multi-resource operation query never reaches an owner");
   // BLOCKED is a successful authoritative snapshot, never a failed operation command.
   fixture.operations.state = wire::OPERATION_BLOCKED;
   auto blocked = fixture.gateway.handle(

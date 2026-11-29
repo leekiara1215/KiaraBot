@@ -165,6 +165,10 @@ message PluginHeartbeatAck { uint64 received_at_unix_ms = 1; }
 // Full desired snapshot; only sent when plugin.config.v1 is negotiated.
 // One outstanding delivery per connection; reconnect always reapplies latest.
 message PluginConfig {
+  // Native beta applies the durable configuration after registration/reconnection.
+  // A running stream never receives a version above its registration snapshot;
+  // the manager performs a controlled restart after UpdateConfig. A retransmission
+  // keeps delivery_id/version/fence, and only a matching callback ACK is Applied.
   string version = 1;
   google.protobuf.Struct values = 2;
   string delivery_id = 3;

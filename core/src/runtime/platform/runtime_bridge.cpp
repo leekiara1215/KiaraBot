@@ -343,6 +343,7 @@ struct StreamState {
   std::vector<std::string> permissions;
   std::vector<std::string> features;
   std::shared_ptr<PluginStreamHub> streams;
+  std::uint64_t registered_config_version = 0;
 };
 
 target::Outcome<target::BridgeFence> frame_fence(const v1::Fence& wire, const std::string& proof,
@@ -1845,6 +1846,7 @@ public:
     const auto& result = std::get<target::BridgeRegistrationResult>(outcome);
     StreamState state{target::BridgePeerKind::Plugin, result.authorization,    {},     {}, false,
                       result.granted_permissions,     result.enabled_features, nullptr};
+    state.registered_config_version = result.desired_config_version;
     if (options_.model) {
       state.streams = std::make_shared<PluginStreamHub>(
           std::weak_ptr<PluginStreamGuard>{stream_guard}, *options_.model, plugin_streams_,
@@ -1869,6 +1871,9 @@ public:
       if (!stream_guard->write(response)) {
         return grpc::Status::OK;
       }
+    }
+    if (!push_config(state, stream_guard)) {
+      return {grpc::StatusCode::UNAVAILABLE, "plugin configuration delivery unavailable"};
     }
     if (const auto attached = connection.attach_delivery();
         std::holds_alternative<target::Failure>(attached)) {
@@ -1903,6 +1908,63 @@ public:
   }
 
 private:
+  bool push_config(StreamState& state, const std::shared_ptr<PluginStreamGuard>& stream_guard) {
+    if (std::find(state.features.begin(), state.features.end(), "plugin.config.v1") ==
+        state.features.end()) {
+      return true;
+    }
+    auto prepared = application_.prepare_plugin_config(state.authorization.fence,
+                                                       state.registered_config_version);
+    if (std::holds_alternative<target::Failure>(prepared)) {
+      return false;
+    }
+    const auto& record = std::get<std::optional<target::InstanceConfiguration>>(prepared);
+    if (!record) {
+      return true;
+    }
+    v1::CoreToPlugin response;
+    fence_to_wire(state.authorization.fence, response.mutable_fence());
+    auto* config = response.mutable_config();
+    config->set_version(std::to_string(record->desired_version.value));
+    config->set_config_version(record->desired_version.value);
+    config->set_delivery_id(record->delivery_id);
+    config->set_apply_timeout_ms(5000);
+    fence_to_wire(state.authorization.fence, config->mutable_fence());
+    if (!config->mutable_values()->ParseFromArray(record->values.data(),
+                                                  static_cast<int>(record->values.size()))) {
+      return false;
+    }
+    return stream_guard->write(response);
+  }
+
+  PluginFrameResult handle_config_ack(StreamState& state, const v1::PluginConfigAck& ack) {
+    if (std::find(state.features.begin(), state.features.end(), "plugin.config.v1") ==
+        state.features.end()) {
+      return {false, {grpc::StatusCode::PERMISSION_DENIED, "configuration not negotiated"}};
+    }
+    const auto fence = fence_from_wire(ack.fence());
+    const auto* supplied = std::get_if<target::BridgeFence>(&fence);
+    if (!supplied || *supplied != state.authorization.fence ||
+        ack.version() != std::to_string(ack.config_version())) {
+      return {false, {grpc::StatusCode::INVALID_ARGUMENT, "configuration identity mismatch"}};
+    }
+    std::optional<target::ErrorCode> error;
+    if (ack.has_error()) {
+      const auto decoded = codec::from_wire(ack.error().code());
+      const auto* value = std::get_if<target::ErrorCode>(&decoded);
+      if (!value) {
+        return {false, {grpc::StatusCode::INVALID_ARGUMENT, "invalid configuration error"}};
+      }
+      error = *value;
+    }
+    const auto saved = application_.acknowledge_plugin_config(
+        *supplied, ack.config_version(), ack.delivery_id(), ack.accepted(), error);
+    if (const auto* rejected = std::get_if<target::Failure>(&saved)) {
+      return {false, rejected_status(*rejected)};
+    }
+    return {};
+  }
+
   PluginFrameResult handle_heartbeat(StreamState& state, const v1::PluginToCore&,
                                      const std::shared_ptr<PluginStreamGuard>& stream_guard) {
     grpc::Status status = grpc::Status::OK;
@@ -1913,7 +1975,7 @@ private:
     if (!stream_guard->write(response)) {
       return {false, status};
     }
-    return {};
+    return {push_config(state, stream_guard), grpc::Status::OK};
   }
   PluginFrameResult handle_refresh(StreamState& state, const v1::PluginToCore& frame,
                                    const std::shared_ptr<PluginStreamGuard>& stream_guard) {
@@ -2536,6 +2598,8 @@ private:
       return handle_refresh(state, frame, stream_guard);
     case v1::PluginToCore::kEventAck:
       return handle_ack(state, frame, stream_guard);
+    case v1::PluginToCore::kConfigAck:
+      return handle_config_ack(state, frame.config_ack());
     case v1::PluginToCore::kRenewDelivery:
       return handle_renew(state, frame, stream_guard);
     case v1::PluginToCore::kRegister:

@@ -257,7 +257,7 @@ class ControlClient:
         )
 
     def request(self, method, path, *, body=None, token=None, idempotency_key=None,
-                expected=(200,), retries=1):
+                expected=(200,), retries=1, allow_accepted=False):
         payload = None
         headers = {"Accept": "application/json"}
         if body is not None:
@@ -293,7 +293,7 @@ class ControlClient:
                 except ValueError:
                     parsed = None
             if status in expected:
-                if status == 202:
+                if status == 202 and not allow_accepted:
                     raise ControlError(
                         "ACCEPTED_NOT_COMPLETED",
                         "durably accepted but not completed; inspect the owner operation",

@@ -504,6 +504,14 @@ bool config(const t::InstanceConfiguration& value, v1::InstanceConfiguration* ou
   output->set_applied_version(value.applied_version.value);
   output->set_apply_state(apply_state(value.apply_state));
   output->set_delivery_id(value.delivery_id);
+  if (value.error) {
+    const auto encoded = codec::to_wire(*value.error);
+    const auto* code = std::get_if<v1::ErrorCode>(&encoded);
+    if (!code) {
+      return false;
+    }
+    output->mutable_error()->set_code(*code);
+  }
   if (value.fence && !fence(*value.fence, output->mutable_fence())) {
     return false;
   }

@@ -4954,8 +4954,9 @@ components:
       properties:
         configuration:
           type: object
+          minProperties: 1
           additionalProperties: true
-          description: Desired values only; secrets write-only and never echoed.
+          description: Non-empty desired values, at most 64 KiB after protobuf Struct serialization; secrets write-only and never echoed. Use documented plugin defaults to reset configuration.
         expected_version:
           $ref: '#/components/schemas/TargetPositiveUint64'
       x-contract-status: not_implemented

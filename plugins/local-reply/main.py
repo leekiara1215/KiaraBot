@@ -16,6 +16,13 @@ _KNOWN_STATES = {actions.ACCEPTED, actions.SUCCEEDED, actions.FAILED,
 class LocalReply(Plugin):
     def __init__(self, now=None):
         self._now = now or (lambda: datetime.now(timezone.utc))
+        self._prefix = _PREFIX
+
+    async def on_config(self, config, context):
+        prefix = config.values['prefix'] if 'prefix' in config.values else _PREFIX
+        if not isinstance(prefix, str) or len(prefix.encode('utf-8')) > 256:
+            raise PluginError(common.INVALID_ARGUMENT)
+        self._prefix = prefix
 
     async def on_event(self, event, context):
         if not event.HasField('message_received'):
@@ -63,9 +70,9 @@ class LocalReply(Plugin):
         action.target.CopyFrom(event.subject)
         action.target.conversation_id = message.conversation.id
         action.send_message.conversation.CopyFrom(message.conversation)
-        budget = MAX_REPLY_BYTES - len(_PREFIX.encode('utf-8'))
+        budget = MAX_REPLY_BYTES - len(self._prefix.encode('utf-8'))
         text = message.message.plain_text.encode('utf-8')[:budget].decode('utf-8', errors='ignore')
-        action.send_message.message.plain_text = _PREFIX + text
+        action.send_message.message.plain_text = self._prefix + text
         await context.submit_action(action, timeout=min(5.0, remaining))
 
 

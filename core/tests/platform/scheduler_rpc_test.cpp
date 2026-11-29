@@ -310,10 +310,20 @@ void run() {
   const GrpcLifetime lifetime;
   FakeHandler handler;
   FakeAuthorizer authorizer;
+  bool reject_delegation = false;
+  std::optional<kiarabot::core::platform::SchedulerPlatformPeer> lifecycle_peer;
   kiarabot::core::platform::SchedulerRpcOptions options;
-  options.authorize = [&](grpc::ServerContext& server, const v1::RequestContext& request,
-                          std::string_view method, const v1::ResourceScope* scope) {
+  options.authorize =
+      [&](grpc::ServerContext& server, const v1::RequestContext& request, std::string_view method,
+          const v1::ResourceScope* scope) -> t::Outcome<t::SchedulerCommandContext> {
+    if (reject_delegation) {
+      return failure(t::ErrorCode::Unauthenticated, t::Recovery::Authenticate);
+    }
     return authorizer(server, request, method, scope);
+  };
+  options.platform_peer = [&](grpc::ServerContext&, std::string_view, const v1::ResourceScope*)
+      -> t::Outcome<std::optional<kiarabot::core::platform::SchedulerPlatformPeer>> {
+    return lifecycle_peer;
   };
   auto adapter = kiarabot::core::platform::make_scheduler_rpc(handler, std::move(options));
   require(std::holds_alternative<std::unique_ptr<v1::SchedulerService::Service>>(adapter));
@@ -422,6 +432,58 @@ void run() {
                                          &v1::SchedulerService::Stub::GetOperation);
   require(bad_operation_status.error_code() == grpc::StatusCode::INVALID_ARGUMENT);
   require(handler.operation_calls == 1);
+
+  // A deployment-bound lifecycle peer needs no account before the first adapter connection.
+  // The actual RPC boundary still restricts it to ListTasks/CancelTask on one exact instance.
+  reject_delegation = true;
+  lifecycle_peer = kiarabot::core::platform::SchedulerPlatformPeer{
+      t::InstanceId{uuid('a')}, t::InstallationId{uuid('b')}, std::nullopt, true, true};
+  auto lifecycle_list = list_request();
+  auto* list_scope = lifecycle_list.mutable_scope()->add_resources();
+  list_scope->set_kind(v1::RESOURCE_INSTANCE);
+  list_scope->set_id(uuid('a'));
+  v1::SchedulerListTasksResponse lifecycle_listed;
+  require(
+      call(*stub, lifecycle_list, &lifecycle_listed, &v1::SchedulerService::Stub::ListTasks).ok());
+  require(handler.last_context.platform_peer && !handler.last_context.account);
+  require(handler.last_context.owner == lifecycle_peer->instance &&
+          handler.last_context.installation == lifecycle_peer->installation);
+  auto lifecycle_cancel = cancel_request();
+  lifecycle_cancel.mutable_scope()->CopyFrom(lifecycle_list.scope());
+  v1::SchedulerCancelTaskResponse lifecycle_cancelled;
+  require(
+      call(*stub, lifecycle_cancel, &lifecycle_cancelled, &v1::SchedulerService::Stub::CancelTask)
+          .ok());
+  require(handler.last_context.platform_peer && !handler.last_context.account);
+  const int accepted_lists = handler.list_calls;
+  const int accepted_cancels = handler.cancel_calls;
+  lifecycle_list.mutable_scope()->mutable_resources(0)->set_id(uuid('c'));
+  require(call(*stub, lifecycle_list, &lifecycle_listed, &v1::SchedulerService::Stub::ListTasks)
+              .error_code() == grpc::StatusCode::PERMISSION_DENIED);
+  lifecycle_cancel.mutable_scope()->add_resources()->CopyFrom(*list_scope);
+  require(
+      call(*stub, lifecycle_cancel, &lifecycle_cancelled, &v1::SchedulerService::Stub::CancelTask)
+          .error_code() == grpc::StatusCode::PERMISSION_DENIED);
+  require(handler.list_calls == accepted_lists && handler.cancel_calls == accepted_cancels);
+  lifecycle_cancel.mutable_scope()->mutable_resources()->RemoveLast();
+  lifecycle_peer->task_schedule = false;
+  require(
+      call(*stub, lifecycle_cancel, &lifecycle_cancelled, &v1::SchedulerService::Stub::CancelTask)
+          .error_code() == grpc::StatusCode::PERMISSION_DENIED);
+  require(handler.cancel_calls == accepted_cancels);
+  lifecycle_peer->task_schedule = true;
+  lifecycle_cancel.mutable_context()->set_delegation("must-use-normal-authorization");
+  require(
+      call(*stub, lifecycle_cancel, &lifecycle_cancelled, &v1::SchedulerService::Stub::CancelTask)
+          .error_code() == grpc::StatusCode::UNAUTHENTICATED);
+  require(handler.cancel_calls == accepted_cancels);
+  const int accepted_creates = handler.create_calls;
+  const int accepted_gets = handler.get_calls;
+  require(call(*stub, create_request(), &created, &v1::SchedulerService::Stub::CreateTask)
+              .error_code() == grpc::StatusCode::UNAUTHENTICATED);
+  require(call(*stub, get_request(), &missing, &v1::SchedulerService::Stub::GetTask).error_code() ==
+          grpc::StatusCode::UNAUTHENTICATED);
+  require(handler.create_calls == accepted_creates && handler.get_calls == accepted_gets);
 
   stub.reset();
   channel.reset();

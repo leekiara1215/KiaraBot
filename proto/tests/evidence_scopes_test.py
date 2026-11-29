@@ -1272,6 +1272,32 @@ class ScopeTest(unittest.TestCase):
             'updateActionPolicy',
             'updateModel',
         ))
+        # Native beta: durable configuration delivery and ACKs are now backed by
+        # the real Bridge application (including transaction/fence regressions).
+        expected.update(('proto_messages', name) for name in ('PluginConfig', 'PluginConfigAck'))
+        expected.update(('proto_fields', name) for name in (
+            'CoreToPlugin.config', 'PluginToCore.config_ack',
+            'PluginConfig.version', 'PluginConfig.values', 'PluginConfig.delivery_id',
+            'PluginConfig.apply_timeout_ms', 'PluginConfig.config_version', 'PluginConfig.fence',
+            'PluginConfigAck.version', 'PluginConfigAck.delivery_id', 'PluginConfigAck.accepted',
+            'PluginConfigAck.error', 'PluginConfigAck.config_version', 'PluginConfigAck.fence',
+        ))
+        for message, fields in (
+            ('RuntimeSetDesiredStateRequest', ('context', 'instance_id', 'desired_state', 'expected_version')),
+            ('RuntimeSetDesiredStateResponse', ('instance', 'operation')),
+            ('RuntimeUpdateConfigRequest', ('context', 'resource', 'config', 'expected_version')),
+            ('RuntimeUpdateConfigResponse', ('state', 'operation')),
+            ('RuntimeGetResourceStateRequest', ('context', 'resource')),
+            ('RuntimeGetResourceStateResponse', ('state',)),
+        ):
+            expected.add(('proto_messages', message))
+            expected.update(('proto_fields', message + '.' + field) for field in fields)
+        expected.update(('operations', 'operations.' + name) for name in (
+            'setInstanceDesiredState', 'getInstanceConfiguration', 'updateInstanceConfiguration',
+        ))
+        expected.update(('enum_values', 'ConfigApplyState.CONFIG_APPLY_' + state) for state in (
+            'PENDING', 'APPLIED', 'REJECTED',
+        ))
         self.assertEqual(available, expected)
         self.assertEqual(effective_status(registry, 'reference', 'action_payloads', 'ActionEnvelope.send_message'), 'implemented')
         self.assertEqual(effective_status(registry, 'target', 'action_payloads', 'ActionEnvelope.send_message'), 'implemented')

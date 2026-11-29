@@ -1,9 +1,9 @@
 [package]
 name = "kiarabot-desktop"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 edition = "2021"
 publish = false
-description = "KiaraBot desktop launcher shell (W4-01 L0 PoC)"
+description = "KiaraBot macOS native beta desktop"
 
 # Standalone Cargo project: do not join the launcher/ workspace.
 [workspace]

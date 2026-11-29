@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <limits>
 #include <set>
 
 #include "common.hpp"
@@ -343,7 +344,24 @@ public:
           if (const auto* failure = std::get_if<Failure>(&changed)) {
             return *failure;
           }
-          const auto& updated = std::get<PluginInstance>(changed);
+          auto& updated = std::get<PluginInstance>(changed);
+          if (current->host && current->current && current->desired == DesiredState::Stopped &&
+              request.desired == DesiredState::Running) {
+            const auto generation = current->current->execution_generation.value;
+            auto stopped = work.host_commands().latest_stop(current->host->value, current->id.value,
+                                                            generation);
+            if (const auto* error = std::get_if<Failure>(&stopped)) {
+              return *error;
+            }
+            const auto& receipt = std::get<std::optional<HostCommandOutboxRecord>>(stopped);
+            if (!receipt || receipt->state != HostCommandDeliveryState::Receipted ||
+                receipt->receipt_persisted != true ||
+                receipt->receipt_outcome != ExecutionOutcome::KnownSucceeded ||
+                generation == std::numeric_limits<std::uint64_t>::max()) {
+              return failure(ErrorCode::Conflict, Recovery::ReadCurrent);
+            }
+            updated.current->execution_generation = ExecutionGeneration{generation + 1};
+          }
           const auto saved = work.instances().save(updated, request.context.expected_version);
           if (const auto* failure = std::get_if<Failure>(&saved)) {
             return *failure;

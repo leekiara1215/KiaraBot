@@ -124,6 +124,21 @@ int main() {
             std::get<platform::InstanceParentDelegation>(valid).token == proof_token(now, now + 30),
         "valid sealed proof returned");
 
+  const auto instance_path = directory / ("instance-" + std::string{kInstance} + ".json");
+  write(instance_path, document(now, now + 30));
+  auto templated = platform::SealedInstanceDelegationSource::create(
+      {(directory / "instance-{instance_id}.json").string()});
+  auto& templated_reader =
+      *std::get<std::unique_ptr<platform::SealedInstanceDelegationSource>>(templated);
+  check(!std::holds_alternative<t::Failure>(
+            templated_reader.acquire(context(), t::Permission::TaskSchedule)),
+        "canonical instance selects its own sealed proof");
+  auto traversal = context();
+  traversal.owner.value = "../../instance";
+  check(failure_is(templated_reader.acquire(traversal, t::Permission::TaskSchedule),
+                   t::ErrorCode::Unauthenticated),
+        "noncanonical instance cannot traverse deployment proof template");
+
   write(path, document(now, now + 30, kInstance, kInstallation, "runtime", R"(["task.read"])"));
   check(failure_is(reader.acquire(context(), t::Permission::TaskSchedule),
                    t::ErrorCode::Unauthenticated),

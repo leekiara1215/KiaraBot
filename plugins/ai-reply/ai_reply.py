@@ -7,6 +7,16 @@ from kiarabot_sdk import Plugin, PluginError
 
 
 class AiReply(Plugin):
+    def __init__(self):
+        self.model = 'default'
+
+    async def on_config(self, config, context):
+        if 'model' in config.values:
+            model = config.values['model']
+            if not model or len(model) > 128:
+                raise PluginError(common.INVALID_ARGUMENT)
+            self.model = model
+
     async def on_event(self, event, context):
         if not event.HasField('message_received'):
             return
@@ -20,7 +30,7 @@ class AiReply(Plugin):
             if error.code != common.NOT_FOUND:
                 raise
             await context.storage_set(key, b'', key + '-start')
-            response = await context.model_chat('default', [{'role': 'user', 'text': text[4:]}], timeout=2)
+            response = await context.model_chat(self.model, [{'role': 'user', 'text': text[4:]}], timeout=30)
             saved = response.text.encode()
             if not saved:
                 return

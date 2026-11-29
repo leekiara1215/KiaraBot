@@ -1,11 +1,12 @@
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
 from kiarabot.v1 import common_pb2 as common, events_pb2 as events, platform_pb2 as platform
 from kiarabot.v1 import plugins_pb2 as plugins
 from kiarabot_sdk import Options, Plugin, PluginError, Runner, load_manifest
-from kiarabot_sdk.runtime import validate_manifest
+from kiarabot_sdk.runtime import _log_event_failure, validate_manifest
 from kiarabot_sdk.testing import FakeTargetRuntime
 from observer import create_plugin
 
@@ -145,6 +146,122 @@ async def test_rejected_hook_sends_error_ack_and_receipt():
             await host.send_event(events.EventEnvelope(event_id='bad', trace_id='trace'))
             ack = await get(host.acknowledgements)
             assert not ack.accepted and ack.error.code == common.INVALID_ARGUMENT
+            assert await wait_disposition(runner, platform.DELIVERY_REJECTED)
+        finally:
+            stop.set()
+            await asyncio.wait_for(running, 2)
+
+
+@pytest.mark.parametrize('typed', [True, False])
+async def test_hook_failure_log_is_bounded_json_without_secrets(typed, caplog, tmp_path):
+    secret = 'provider-key-and-exception-secret'
+    expected_code = common.PERMISSION_DENIED if typed else common.INTERNAL
+    event_id = 'event\n"\\' + 'x' * 180
+    trace_id = 'trace\r\n"' + '\u2028' * 180
+
+    class Rejecting(Plugin):
+        async def on_event(self, event, context):
+            if typed:
+                error = PluginError(expected_code, retryable=True, partial_text=secret)
+                error.args = (secret,)
+                raise error
+            raise RuntimeError(secret)
+
+    stop = asyncio.Event()
+    directory = tmp_path / 'plugin-events'
+    directory.mkdir(mode=0o700)
+    identity = '11111111-1111-4111-8111-111111111111'
+    async with FakeTargetRuntime() as host:
+        runner = Runner(manifest(), Rejecting(), options(
+            host, instance_id=identity, diagnostic_directory=directory))
+        running = asyncio.create_task(runner.run(stop))
+        try:
+            await get(host.registrations)
+            event = events.EventEnvelope(event_id=event_id, trace_id=trace_id)
+            event.message_received.message.plain_text = secret
+            await host.send_event(event)
+            ack = await get(host.acknowledgements)
+            assert not ack.accepted and ack.error.code == expected_code
+            assert ack.error.retryable == typed
+            assert ack.event_id == event_id and ack.error.trace_id == trace_id
+            assert await wait_disposition(runner, platform.DELIVERY_REJECTED)
+            records = [record for record in caplog.records
+                       if record.name == 'kiarabot_sdk.runtime'
+                       and 'plugin_event_hook' in record.getMessage()]
+            assert len(records) == 1
+            encoded = records[0].getMessage()
+            assert json.loads(encoded) == {
+                'operation': 'plugin_event_hook',
+                'error_code': common.ErrorCode.Name(expected_code),
+                'event_id': event_id[:128], 'trace_id': trace_id[:128],
+            }
+            assert len(encoded) < 1800 and '\n' not in encoded and '\r' not in encoded
+            assert secret not in caplog.text and host.token not in caplog.text
+            assert records[0].exc_info is None and records[0].stack_info is None
+            persisted = (directory / (identity + '.jsonl')).read_text()
+            assert persisted == encoded + '\n'
+            assert secret not in persisted and host.token not in persisted
+        finally:
+            stop.set()
+            await asyncio.wait_for(running, 2)
+
+
+def test_managed_diagnostic_sink_is_private_bounded_and_symlink_safe(tmp_path):
+    import os
+    import stat
+    from types import SimpleNamespace
+
+    directory = tmp_path / 'plugin-events'
+    directory.mkdir(mode=0o700)
+    identity = '11111111-1111-4111-8111-111111111111'
+    configured = SimpleNamespace(diagnostic_directory=directory, instance_id=identity)
+    event = events.EventEnvelope(event_id='event', trace_id='trace')
+    path = directory / (identity + '.jsonl')
+    _log_event_failure(event, common.PERMISSION_DENIED, configured)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text())['error_code'] == 'PERMISSION_DENIED'
+    path.write_bytes(b'x' * (1024 * 1024))
+    _log_event_failure(event, common.INTERNAL, configured)
+    assert path.stat().st_size < 1024 * 1024
+    assert json.loads(path.read_text())['error_code'] == 'INTERNAL'
+    path.unlink()
+    target = tmp_path / 'must-not-change'
+    target.write_text('private-other-file')
+    path.symlink_to(target)
+    _log_event_failure(event, common.INTERNAL, configured)
+    assert target.read_text() == 'private-other-file'
+    path.unlink()
+    os.mkfifo(path, 0o600)
+    _log_event_failure(event, common.INTERNAL, configured)
+    assert stat.S_ISFIFO(path.stat().st_mode)
+    path.unlink()
+    os.chmod(directory, 0o755)
+    _log_event_failure(event, common.INTERNAL, configured)
+    assert not path.exists()
+    alias = tmp_path / 'alias'
+    alias.symlink_to(directory, target_is_directory=True)
+    os.chmod(directory, 0o700)
+    configured.diagnostic_directory = alias
+    _log_event_failure(event, common.INTERNAL, configured)
+    assert not path.exists()
+
+
+async def test_diagnostic_sink_failure_does_not_change_ack(tmp_path):
+    class Rejecting(Plugin):
+        async def on_event(self, event, context):
+            raise PluginError(common.PERMISSION_DENIED)
+
+    stop = asyncio.Event()
+    async with FakeTargetRuntime() as host:
+        configured = options(host, instance_id='11111111-1111-4111-8111-111111111111',
+                             diagnostic_directory=tmp_path / 'missing-directory')
+        runner = Runner(manifest(), Rejecting(), configured)
+        running = asyncio.create_task(runner.run(stop))
+        try:
+            await get(host.registrations)
+            await host.send_event(events.EventEnvelope(event_id='sink-failure', trace_id='trace'))
+            ack = await get(host.acknowledgements)
+            assert not ack.accepted and ack.error.code == common.PERMISSION_DENIED
             assert await wait_disposition(runner, platform.DELIVERY_REJECTED)
         finally:
             stop.set()

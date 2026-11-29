@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import re
+import stat
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -20,6 +23,50 @@ from . import tasks as task_api, transport
 from .errors import PluginError
 
 logger = logging.getLogger(__name__)
+
+
+def _log_event_failure(event, code, options=None):
+    """Correlate a rejected hook without serializing its exception or payload."""
+    encoded = json.dumps({
+        'operation': 'plugin_event_hook',
+        'error_code': common.ErrorCode.Name(code),
+        'event_id': event.event_id[:128],
+        'trace_id': event.trace_id[:128],
+    }, ensure_ascii=True, separators=(',', ':'))
+    with suppress(Exception):
+        logger.error('%s', encoded)
+    if options is None or options.diagnostic_directory is None:
+        return
+    # Managed Host discards stderr. This separate sink accepts only the fixed record above,
+    # never arbitrary logging, exception strings, stack traces, or plugin payloads.
+    directory = descriptor = None
+    try:
+        import fcntl
+        directory = os.open(options.diagnostic_directory,
+                            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        metadata = os.fstat(directory)
+        if metadata.st_uid != os.getuid() or stat.S_IMODE(metadata.st_mode) != 0o700:
+            return
+        descriptor = os.open(options.instance_id + '.jsonl',
+                             os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+                             | os.O_CLOEXEC | os.O_NONBLOCK,
+                             0o600, dir_fd=directory)
+        metadata = os.fstat(descriptor)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1):
+            return
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        record = (encoded + '\n').encode('ascii')
+        if os.fstat(descriptor).st_size + len(record) > 1024 * 1024:
+            os.ftruncate(descriptor, 0)
+        os.write(descriptor, record)
+    except Exception:
+        pass  # Observability must not change ACK, retry, or process-exit decisions.
+    finally:
+        for opened in (descriptor, directory):
+            if opened is not None:
+                with suppress(OSError):
+                    os.close(opened)
 
 
 class UncooperativeHook(PluginError):
@@ -329,8 +376,16 @@ class Options:
     heartbeat_interval: float = 5.0
     retry_delay: float = 1.0
     lease_renew_interval: float = delivery.RENEW_AFTER_SECONDS
+    diagnostic_directory: str | Path | None = field(default=None, repr=False)
 
     def __post_init__(self):
+        if self.diagnostic_directory is not None:
+            try:
+                if (not Path(self.diagnostic_directory).is_absolute()
+                        or str(uuid.UUID(self.instance_id)) != self.instance_id):
+                    raise ValueError
+            except (TypeError, ValueError, AttributeError):
+                raise PluginError(common.INVALID_ARGUMENT) from None
         transport.validate_endpoint(self.endpoint)
         if (not 32 <= len(self.token) <= 4096
                 or not all(33 <= ord(ch) <= 126 for ch in self.token)
@@ -669,10 +724,12 @@ class Runner:
                     await invoke(self.plugin.on_event(event, self.context), self.options.hook_timeout)
                     ack.accepted = True
                 except UncooperativeHook:
+                    _log_event_failure(event, common.TIMEOUT, self.options)
                     raise
                 except Exception as failure:
                     code = failure.code if isinstance(failure, PluginError) else common.INTERNAL
                     retryable = failure.retryable if isinstance(failure, PluginError) else False
+                    _log_event_failure(event, code, self.options)
                     ack.error.CopyFrom(common.Error(code=code, message=common.ErrorCode.Name(code),
                                                    request_id=event.event_id,
                                                    trace_id=event.trace_id, retryable=retryable))

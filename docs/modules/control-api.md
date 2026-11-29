@@ -72,7 +72,11 @@
   登录/刷新/撤销必带 `Idempotency-Key`，撤销成功 204。
 - owner 请求：解析 method/path → 选资源族 → 规范化 scope（精确资源或 `RESOURCE_CATALOG/control`，
   禁止空 scope）→ 取 `x-permission` → 一次性委托 → owner RPC → typed 投影；`202` 仅表示持久受理，
-  完成状态必须查 `GET /api/v1/operations/{owner}/{id}`。
+  完成状态必须查 `GET /api/v1/operations/{owner}/{id}`。查询仅允许一个精确scope，
+  Runtime/Scheduler/Model/Host的OperationRef均保留该resource；REST小写owner选择器映射为
+  Runtime/Scheduler既有RPC的首字母大写journal名称，Model/Host保持其协议规定的小写名称；
+  owner核对持久operation归属，
+  缺失/多个scope不下发，不能用路径operation id替代资源授权。
 - 探针：`/health/live` 恒 200；`/health/ready` 仅在 business、TLS 材料与 Control→Identity
   校验/撤销通道均就绪时 200，否则 503 且不暴露组件；平台 runner 每 1s 调 `endpoint->check()`。
 - WS 建链：Upgrade 校验 GET/RFC6455/版本 13/无 body/唯一且命中 allowlist 的 Origin/socket 配额

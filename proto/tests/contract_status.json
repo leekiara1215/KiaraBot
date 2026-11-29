@@ -6930,7 +6930,10 @@
           "operations.getAdapterBootstrapDelivery": "implemented",
           "operations.getPluginBootstrapDelivery": "implemented",
           "operations.reissueAdapterBootstrap": "implemented",
-          "operations.reissuePluginBootstrap": "implemented"
+          "operations.reissuePluginBootstrap": "implemented",
+          "operations.setInstanceDesiredState": "implemented",
+          "operations.getInstanceConfiguration": "implemented",
+          "operations.updateInstanceConfiguration": "implemented"
         },
         "proto_messages": {
           "HostRegisterHostResponse": "implemented",
@@ -7172,7 +7175,15 @@
           "RuntimeReportPluginBootstrapDeliveryRequest": "implemented",
           "OperationChangesRequest": "implemented",
           "OperationChange": "implemented",
-          "OperationChangesResponse": "implemented"
+          "OperationChangesResponse": "implemented",
+          "PluginConfig": "implemented",
+          "PluginConfigAck": "implemented",
+          "RuntimeSetDesiredStateRequest": "implemented",
+          "RuntimeSetDesiredStateResponse": "implemented",
+          "RuntimeUpdateConfigRequest": "implemented",
+          "RuntimeUpdateConfigResponse": "implemented",
+          "RuntimeGetResourceStateRequest": "implemented",
+          "RuntimeGetResourceStateResponse": "implemented"
         },
         "proto_fields": {
           "HostRegisterHostRequest.host": "implemented",
@@ -8124,7 +8135,36 @@
           "OperationChangesResponse.changes": "implemented",
           "OperationChangesResponse.next_cursor": "implemented",
           "OperationChangesResponse.has_more": "implemented",
-          "OperationChangesResponse.checked_at": "implemented"
+          "OperationChangesResponse.checked_at": "implemented",
+          "CoreToPlugin.config": "implemented",
+          "PluginConfig.apply_timeout_ms": "implemented",
+          "PluginConfig.delivery_id": "implemented",
+          "PluginConfig.values": "implemented",
+          "PluginConfig.version": "implemented",
+          "PluginConfigAck.accepted": "implemented",
+          "PluginConfigAck.delivery_id": "implemented",
+          "PluginConfigAck.error": "implemented",
+          "PluginConfigAck.version": "implemented",
+          "PluginToCore.config_ack": "implemented",
+          "PluginConfig.config_version": "implemented",
+          "PluginConfig.fence": "implemented",
+          "PluginConfigAck.config_version": "implemented",
+          "PluginConfigAck.fence": "implemented",
+          "RuntimeSetDesiredStateRequest.context": "implemented",
+          "RuntimeSetDesiredStateRequest.instance_id": "implemented",
+          "RuntimeSetDesiredStateRequest.desired_state": "implemented",
+          "RuntimeSetDesiredStateRequest.expected_version": "implemented",
+          "RuntimeSetDesiredStateResponse.instance": "implemented",
+          "RuntimeSetDesiredStateResponse.operation": "implemented",
+          "RuntimeUpdateConfigRequest.context": "implemented",
+          "RuntimeUpdateConfigRequest.resource": "implemented",
+          "RuntimeUpdateConfigRequest.config": "implemented",
+          "RuntimeUpdateConfigRequest.expected_version": "implemented",
+          "RuntimeUpdateConfigResponse.state": "implemented",
+          "RuntimeUpdateConfigResponse.operation": "implemented",
+          "RuntimeGetResourceStateRequest.context": "implemented",
+          "RuntimeGetResourceStateRequest.resource": "implemented",
+          "RuntimeGetResourceStateResponse.state": "implemented"
         },
         "bridge_methods": {
           "AdapterBridge.Connect": "implemented",
@@ -8226,7 +8266,10 @@
           "BootstrapDeliveryState.BOOTSTRAP_DELIVERY_PENDING": "implemented",
           "BootstrapDeliveryState.BOOTSTRAP_DELIVERY_DELIVERED": "implemented",
           "BootstrapDeliveryState.BOOTSTRAP_DELIVERY_UNKNOWN": "implemented",
-          "BootstrapDeliveryState.BOOTSTRAP_DELIVERY_REVOKED": "implemented"
+          "BootstrapDeliveryState.BOOTSTRAP_DELIVERY_REVOKED": "implemented",
+          "ConfigApplyState.CONFIG_APPLY_PENDING": "implemented",
+          "ConfigApplyState.CONFIG_APPLY_APPLIED": "implemented",
+          "ConfigApplyState.CONFIG_APPLY_REJECTED": "implemented"
         },
         "event_payloads": {
           "EventEnvelope.message_received": "implemented"
@@ -17040,6 +17083,318 @@
           "core/src/runtime/platform/runtime_rpc.cpp",
           "core/src/runtime/platform/identity_rpc.cpp",
           "tests/architecture/p12_host_real_chain_e2e.py"
+        ],
+        "proto_messages:PluginConfig": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_messages:PluginConfigAck": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:CoreToPlugin.config": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfig.apply_timeout_ms": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfig.delivery_id": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfig.values": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfig.version": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfigAck.accepted": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfigAck.delivery_id": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfigAck.error": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfigAck.version": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginToCore.config_ack": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfig.config_version": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfig.fence": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfigAck.config_version": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_fields:PluginConfigAck.fence": [
+          "core/src/application/target/runtime_bridge_application.cpp",
+          "core/src/runtime/platform/runtime_bridge.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "core/tests/platform/model_bridge_test.cpp"
+        ],
+        "proto_messages:RuntimeSetDesiredStateRequest": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_messages:RuntimeSetDesiredStateResponse": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_messages:RuntimeUpdateConfigRequest": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_messages:RuntimeUpdateConfigResponse": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_messages:RuntimeGetResourceStateRequest": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_messages:RuntimeGetResourceStateResponse": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeSetDesiredStateRequest.context": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeSetDesiredStateRequest.instance_id": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeSetDesiredStateRequest.desired_state": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeSetDesiredStateRequest.expected_version": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeSetDesiredStateResponse.instance": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeSetDesiredStateResponse.operation": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeUpdateConfigRequest.context": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeUpdateConfigRequest.resource": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeUpdateConfigRequest.config": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeUpdateConfigRequest.expected_version": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeUpdateConfigResponse.state": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeUpdateConfigResponse.operation": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeGetResourceStateRequest.context": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeGetResourceStateRequest.resource": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_fields:RuntimeGetResourceStateResponse.state": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "enum_values:ConfigApplyState.CONFIG_APPLY_PENDING": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "enum_values:ConfigApplyState.CONFIG_APPLY_APPLIED": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "enum_values:ConfigApplyState.CONFIG_APPLY_REJECTED": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "operations:operations.setInstanceDesiredState": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "operations:operations.getInstanceConfiguration": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
+        ],
+        "operations:operations.updateInstanceConfiguration": [
+          "core/src/application/target/runtime_resources/instances.cpp",
+          "core/src/application/target/runtime_resources/lifecycle.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "control/api/src/target/owner_gateway/instances.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp",
+          "scripts/desktop/tests/product_e2e.py"
         ]
       }
     }

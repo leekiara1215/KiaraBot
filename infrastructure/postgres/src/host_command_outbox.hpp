@@ -22,6 +22,9 @@ public:
           std::size_t limit) override;
   core::target::Outcome<std::optional<core::target::HostCommandOutboxRecord>>
   find(const std::string& command_id) override;
+  core::target::Outcome<std::optional<core::target::HostCommandOutboxRecord>>
+  latest_stop(const std::string& host_id, const std::string& instance_id,
+              std::uint64_t execution_generation) override;
   core::target::Status mark_dispatched(const std::string& command_id,
                                        std::uint64_t connection_generation,
                                        std::string_view runtime_epoch,

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-local",
+  "description": "Local bundled management page only. Remote business and QQ pages receive no operations access.",
+  "windows": ["main"],
+  "local": true,
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "allow-desktop-operations"]
+}

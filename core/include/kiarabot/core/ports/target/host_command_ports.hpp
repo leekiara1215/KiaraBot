@@ -23,6 +23,12 @@ public:
   virtual Outcome<std::vector<HostCommandOutboxRecord>>
   pending(const std::string& host_id, std::uint64_t connection_generation, std::size_t limit) = 0;
   virtual Outcome<std::optional<HostCommandOutboxRecord>> find(const std::string& command_id) = 0;
+  // A new managed execution may begin only after a durable successful StopExecution
+  // receipt for the preceding generation. Missing implementations fail closed.
+  virtual Outcome<std::optional<HostCommandOutboxRecord>>
+  latest_stop(const std::string&, const std::string&, std::uint64_t) {
+    return std::optional<HostCommandOutboxRecord>{};
+  }
   virtual Status mark_dispatched(const std::string& command_id, std::uint64_t connection_generation,
                                  std::string_view runtime_epoch, TimePoint now) = 0;
   virtual Status record_receipt(const std::string& command_id, bool persisted,

@@ -117,3 +117,17 @@
 - 部分 reference 端口未接线：`FileStorage` 无 Core 调用链，`INamespaceStore`/`IIdempotencyStore`/`IAuditLogger`/`IUnitOfWork` 系列在 reference 头中无实现，审计在 `RuntimeSnapshot` 内；不要按名字假定可用。
 - `StorageCompareAndSet` 等 P09 冻结声明尚无生产实现；Host journal 的 prune 调用属 P13b；指标导出（log sink 失败、快照拒绝计数）仍待运维接线。
 - SQLite 运行时快照为整库状态复制，未做容量/性能认证；多主机 sealed 委托共享卷暂不支持；真实付费外部模型 Provider 与替代 Runtime 叶证书的部署级负例未验收。
+
+## macOS 原生内测部署（2026-11-29）
+
+内测包内置独立 PostgreSQL 16.4/OpenSSL 3.5.0 与六服务；四库及角色隔离不变，首次
+显式调用官方空库初始化和离线身份 bootstrap，运行期服务仍无 DDL。程序、数据库、
+日志和秘密均不依赖源码目录；实例位于用户私有 Beta 目录，普通升级保留数据。
+打包时重定位所有非系统动态库，详情见 [原生打包](desktop-packaging.md)。
+备份/恢复与退出顺序见 [产品操作](desktop-product.md)，实际演练证据以交付记录为准。
+
+### 受管插件恢复证据
+
+HostCommandOutbox.latest_stop 按 host、instance、execution_generation 读取最新 StopExecution
+持久记录，不从进程缺席或超时推断停止。Runtime 在同一 UoW 中核验已持久成功回执后才能推进
+新执行代次。PostgreSQL 复用现有 host_commands 表与回执列，不新增业务表或外层 SQL 入口。

@@ -30,18 +30,21 @@ import stat
 import subprocess
 import sys
 import time
+import services
+import process_identity
 import urllib.error
 import urllib.request
 
 DESKTOP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = DESKTOP_DIR.parents[1]
-DEFAULT_PYTHON = REPO_ROOT / "adapters" / "nonebot" / ".venv" / "bin" / "python"
+DEFAULT_PYTHON = (REPO_ROOT / "python" / "bin" / "python3" if (REPO_ROOT / "release.json").is_file()
+                  else REPO_ROOT / "adapters" / "nonebot" / ".venv" / "bin" / "python")
 ADAPTER_PACKAGE = REPO_ROOT / "adapters" / "nonebot"
 ADAPTER_SOURCE = ADAPTER_PACKAGE / "src"
 SDK_GENERATED = REPO_ROOT / "sdk" / "python" / "build" / "generated"
 
 FORBIDDEN_CHILD_ENV_PREFIXES = ("BRIDGE_", "ADAPTER_", "ACCOUNT_", "OUTBOX_", "HEALTH_",
-                                "ONEBOT_", "PYTHONPATH", "PLUGIN_", "KIARABOT_", "P06G_")
+                                "ONEBOT_", "PYTHON", "PLUGIN_", "KIARABOT_", "P06G_", "PG", "DYLD_", "LD_")
 READINESS_TIMEOUT_SECONDS = 40.0
 STOP_TIMEOUT_SECONDS = 12.0
 LOG_TAIL_BYTES = 4096
@@ -281,6 +284,7 @@ class AdapterProcess:
         document = dict(self.config.as_dict())
         document.update({"pid": self.process.pid,
                          "started_at_ms": int(time.time() * 1000),
+                         "pid_start_unix": services.process_start_unix(self.process.pid),
                          "state": "running"})
         _ensure_private_directory(self.pid_file.parent)
         _write_private_json(self.pid_file, document)
@@ -291,7 +295,8 @@ class AdapterProcess:
 
     def running(self):
         pid = self.recorded_pid()
-        return bool(pid) and _pid_alive(pid)
+        return bool(pid) and process_identity.matches(pid, self._record() or {}, self.config.python,
+                                                      "kiarabot_adapter_nonebot")
 
     # -- lifecycle -----------------------------------------------------------------------
     def start(self):
@@ -311,7 +316,7 @@ class AdapterProcess:
             raise
         try:
             self.process = subprocess.Popen(
-                [str(self.config.python), "-m", "kiarabot_adapter_nonebot"],
+                [str(self.config.python), "-B", "-s", "-m", "kiarabot_adapter_nonebot"],
                 cwd=str(ADAPTER_PACKAGE), env=self.config.child_environment(),
                 stdin=subprocess.DEVNULL, stdout=log_stream, stderr=subprocess.STDOUT,
                 start_new_session=True,
@@ -366,6 +371,9 @@ class AdapterProcess:
         if not _pid_alive(pid):
             self.pid_file.unlink(missing_ok=True)
             return {"outcome": "ok", "stopped": False, "detail": "process already gone"}
+        if not process_identity.matches(pid, self._record() or {}, self.config.python,
+                                        "kiarabot_adapter_nonebot"):
+            raise AdapterError("process_not_owned", "Recorded adapter PID identity changed")
         try:
             if os.getpgid(pid) == int(pid):
                 os.killpg(int(pid), signal.SIGTERM)
@@ -396,6 +404,8 @@ class AdapterProcess:
                 self.process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 pass
+        if _pid_alive(pid):
+            raise AdapterError("adapter_stop_failed", "Adapter process remains alive")
         self.pid_file.unlink(missing_ok=True)
         return {"outcome": "ok", "stopped": True, "forced": True}
 
@@ -415,13 +425,11 @@ class AdapterProcess:
 
 
 def _pid_alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    # kill(pid, 0) reports unreaped children as alive; a zombie is already stopped.
+    alive = services.process_alive(int(pid))
+    if not alive:
+        services.reap(int(pid))
+    return alive
 
 
 def _write_private_json(path, document):

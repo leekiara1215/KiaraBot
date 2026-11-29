@@ -6,6 +6,21 @@
 >
 > **实现状态**：本文描述“应该长什么样”，同时标注当前落地状态。截至 HEAD `07bef038`（2026-11-06），六服务目标栈、streaming、Host 管理、bootstrap 受控交付与 owner 操作变化查询已按真实 PostgreSQL/TLS 端到端链路验收（见 `tests/architecture/`）；未验收与延期项集中在 §11。契约声明、测试注册或 `core/reference/` 历史结果都不等于生产验收。
 
+## 2026-11-29 macOS 内测增量
+
+本次安装包以**原生单机**为默认且禁止 Docker，保留六服务的进程、数据所有权、TLS 和
+契约边界。外层桌面/安装器只做资源供应、初始化、启停、备份与诊断，业务变更走 Control，
+受管插件仍仅由 Host 启动。应用资源与用户数据分离，模块替换允许受控重启。
+
+原有 W1/Compose 规划不再代表本次桌面包状态。当前实现与实际验收以
+[内测交付记录](plans/macos-beta-delivery.md)、[打包](modules/desktop-packaging.md)、
+[桌面壳](modules/desktop-shell.md)、[产品操作](modules/desktop-product.md) 和
+[QQ 组件](modules/desktop-qq.md) 为准。QQ/付费模型人工验收与本地协议测试分别报告。
+
+插件配置在注册/受控重连后投递，当前 fence 与 delivery/version 的回调 ACK 才推进 Applied；
+停止到再次运行只在同执行代次的持久停止成功回执存在时推进代次，未知结果不重复启动。
+这些增量不改变 protobuf 字段编号或数据库所有权，也不引入跨服务 SQL。
+
 ## 1. 目标与范围
 
 KiaraBot 是面向 QQ 的可扩展机器人平台。核心思路是把平台接入、业务核心与控制面解耦，使 NoneBot2 适配器、插件语言和面板客户端可替换，而公共协议与业务规则不变。

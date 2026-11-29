@@ -97,6 +97,10 @@ class HostConfigTest(unittest.TestCase):
                                         "allowed_environment_names", "credential_environment"})
         self.assertEqual(profile["credential_environment"], "KIARABOT_PLUGIN_BOOTSTRAP")
         self.assertIn("KIARABOT_PLUGIN_BOOTSTRAP", profile["allowed_environment_names"])
+        self.assertIn("PLUGIN_DIAGNOSTIC_DIRECTORY", profile["allowed_environment_names"])
+        diagnostic_dir = Path(document["host"]["environment"]["PLUGIN_DIAGNOSTIC_DIRECTORY"])
+        self.assertEqual(diagnostic_dir, (Path(self.installation.data_dir) / "logs" / "plugin-events").resolve())
+        self.assertEqual(diagnostic_dir.stat().st_mode & 0o777, 0o700)
         self.assertEqual(document["host"]["environment"]["PLUGIN_CORE_ENDPOINT"],
                          "127.0.0.1:56013")
         self.assertTrue(document["host"]["environment"]["PLUGIN_TLS_ROOT"].endswith("ca.pem"))
