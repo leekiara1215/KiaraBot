@@ -840,10 +840,13 @@ class Product:
                 os.chmod(temporary, 0o700)
                 archive.extractall(temporary, members=members, filter='data')
                 restored = Path(temporary) / 'data'
-                # tarfile's data filter intentionally drops directory modes; restore
-                # the installation's owner-only invariant before publishing any tree.
+                # The data filter drops archived ownership; newly extracted files can
+                # inherit a foreign group from the staging parent (macOS /private/tmp).
+                # Normalize only this validated, fresh tree, never existing live files.
+                os.chown(restored, os.geteuid(), os.getegid(), follow_symlinks=False)
                 restored.chmod(0o700)
                 for entry in restored.rglob('*'):
+                    os.chown(entry, os.geteuid(), os.getegid(), follow_symlinks=False)
                     entry.chmod(0o700 if entry.is_dir() else 0o600)
                 marker = lm.read_private_json(restored / 'config' / 'installation.json')
                 if marker.get('install_id') != current['install_id']:

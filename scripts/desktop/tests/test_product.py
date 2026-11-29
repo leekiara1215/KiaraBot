@@ -221,3 +221,25 @@ def test_e2e_cleanup_covers_early_install_failure(tmp_path):
     with pytest.raises(RuntimeError, match='install failed'):
         driver.run(tmp_path)
     assert stopped == [True]
+
+
+@pytest.mark.skipif(sys.platform != 'darwin', reason='macOS inherits parent directory group')
+def test_restore_normalizes_fresh_credentials_from_foreign_group_parent(monkeypatch):
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='kiarabot-restore-gid-', dir='/private/tmp') as temporary:
+        root = Path(temporary)
+        if root.stat().st_gid == os.getegid():
+            pytest.skip('temporary directory does not supply a foreign group')
+        instance = installed_product(root, monkeypatch)
+        credentials = instance.layout.data_dir / 'secrets' / 'credentials'
+        layout.ensure_private_directory(credentials)
+        for name in ('.delivery.instance.lock', '.delivery.instance.receipt', 'instance.bootstrap'):
+            layout.write_private_file(credentials / name, 'fixture')
+        assert (credentials / 'instance.bootstrap').stat().st_gid != os.getegid()
+        backup = instance.backup({})
+        assert instance.restore({'path': backup['path']})['restored']
+        for entry in (credentials, *credentials.iterdir()):
+            info = entry.stat()
+            assert info.st_uid == os.geteuid()
+            assert info.st_gid == os.getegid()
+            assert stat.S_IMODE(info.st_mode) == (0o700 if entry.is_dir() else 0o600)

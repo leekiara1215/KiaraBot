@@ -6,6 +6,7 @@ Never use a personal deployment: this provisions a fake QQ account and local plu
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -91,7 +92,14 @@ def _run(p, *, maintenance):
             backup = p.backup({})
             restored = p.restore({'path': backup['path']})
             assert restored['restored']
+            credentials = p.layout.data_dir / 'secrets' / 'credentials'
+            for entry in credentials.iterdir():
+                info = entry.stat()
+                assert info.st_uid == os.geteuid() and info.st_gid == os.getegid()
+            receipt = layout.read_private_json(credentials / ('.delivery.' + item['instance_id'] + '.receipt'))
             p.start({})
+            delivered = p.client().get_plugin_bootstrap_delivery(item['instance_id'], receipt['delivery_id'])
+            assert delivered['delivery']['state'] == 'BOOTSTRAP_DELIVERY_DELIVERED'
             message = '恢复验收-' + str(time.time_ns())
             fake.send_event(chain.message_event(int(time.time()) + 2, message))
             wait_reply(fake, '内测：' + message)
@@ -104,7 +112,7 @@ def _run(p, *, maintenance):
         fake.send_event(chain.message_event(int(time.time()) + 3, message))
         wait_reply(fake, '收到：' + message)
         print(json.dumps({'ok': True, 'checks': ['managed_plugin', 'config_applied', 'config_rejected_rollback',
-            'adapter_action_reply', 'uninstall_reinstall'] + (['restart', 'repeated_stop', 'backup_restore'] if maintenance else [])}))
+            'adapter_action_reply', 'uninstall_reinstall'] + (['restart', 'repeated_stop', 'backup_restore', 'restored_bootstrap_query'] if maintenance else [])}))
     finally:
         p.stop({})
         fake.stop()
