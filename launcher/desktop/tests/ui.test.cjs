@@ -222,3 +222,72 @@ test('targeted native switch does not bind a different scanned number',async()=>
     assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,0);
   } finally {dom.window.close();}
 });
+
+test('adapter switch keeps the selected QQ and requests a new external token for native accounts',async()=>{
+  const account='54321';
+  const status={...readyStatus,qq_accounts:[
+    {account_id:account,managed_native:true,ws_url:'ws://localhost:9000',connection:{connected:false}},
+    {account_id:'23456',managed_native:false,ws_url:'ws://localhost:9001',connection:{connected:false}}]};
+  const {dom,document,calls}=setup(status);
+  try {
+    await tick();document.querySelector('[data-page="qq"]').click();await tick();
+    assert.doesNotMatch(document.querySelector('.account-row').textContent,/NapCat|OneBot/);
+    document.querySelector('[data-switch-adapter="23456"]').click();
+    assert.equal(document.querySelector('#switch-external').elements.ws_url.value,'ws://localhost:9001');
+    assert.equal(document.querySelector('#switch-external').elements.token.required,false);
+    document.querySelector('#modal-close').click();await tick();
+    document.querySelector('[data-switch-adapter="54321"]').click();
+    const form=document.querySelector('#switch-external');
+    assert.equal(form.elements.token.required,true);
+    assert.equal(form.elements.ws_url.value,'');
+    form.elements.ws_url.value='ws://localhost:9010';
+    form.elements.token.value='test-token';
+    form.requestSubmit();await tick();
+    const saved=calls.find(c=>c.args.action==='qq-save-adapter');
+    assert.equal(saved.args.payload.account_id,account);
+    assert.equal(saved.args.payload.ws_url,'ws://localhost:9010');
+    assert.equal(form.elements.token.value,'');
+    assert.equal(document.querySelector('#modal').open,false);
+  } finally {dom.window.close();}
+});
+
+test('switch to native uses explicitly selected online QQ',async()=>{
+  const status={...readyStatus,qq_accounts:[{account_id:'54321',managed_native:false}]};
+  const {dom,document,calls}=setup(status,{'qq-status':async()=>ok({login:{online:true,self_id:'54321'}})});
+  try {
+    await tick();document.querySelector('[data-page="qq"]').click();await tick();
+    document.querySelector('[data-switch-adapter="54321"]').click();
+    document.querySelector('#choose-native').click();await tick();
+    const connects=calls.filter(c=>c.args.action==='qq-connect');
+    assert.equal(connects.length,1);
+    assert.deepEqual({...connects[0].args.payload},{native:true,account_id:'54321',automatic:false});
+  } finally {dom.window.close();}
+});
+
+test('persona page edits a draft then applies its current revision to the selected QQ',async()=>{
+  const account='54321';
+  const status={...readyStatus,qq_accounts:[{account_id:account,resource_id:'account-fixture'}]};
+  const fields={name:'原人设',description:'',personality:'',scenario:'',examples:''};
+  const first={id:'default',revision:1,fields,ignored_fields:[]};
+  const {dom,document,calls}=setup(status,{
+    'persona-list':async()=>ok({active_id:'default',active_revision:1,items:[first]}),
+    'persona-save':async payload=>ok({active_id:'default',active_revision:1,items:[
+      {...first,revision:2,fields:payload.fields}]}),
+    'persona-select':async()=>ok({active_id:'default',active_revision:2,items:[
+      {...first,revision:2,fields:{...fields,name:'新人设'}}]})});
+  try {
+    await tick();document.querySelector('[data-page="personas"]').click();await tick();
+    let form=document.querySelector('#persona-form');
+    form.elements.name.value='新人设';
+    document.querySelector('#persona-apply').click();await tick();
+    assert.equal(calls.filter(row=>row.args.action==='persona-select').length,0);
+    form.requestSubmit();await tick();
+    document.querySelector('#persona-apply').click();await tick();
+    const save=calls.find(row=>row.args.action==='persona-save').args.payload;
+    const select=calls.find(row=>row.args.action==='persona-select').args.payload;
+    assert.equal(save.account_id,account);
+    assert.equal(save.fields.name,'新人设');
+    assert.equal(select.account_id,account);
+    assert.equal(select.revision,2);
+  } finally {dom.window.close();}
+});

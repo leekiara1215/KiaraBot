@@ -1,9 +1,11 @@
 """SDK-only example. An uncertain model call needs manual recovery, never replay."""
 import hashlib
+import json
 from datetime import timedelta, timezone
 
 from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common
 from kiarabot_sdk import Plugin, PluginError
+from kiarabot_sdk import desktop_context
 
 
 class AiReply(Plugin):
@@ -12,8 +14,13 @@ class AiReply(Plugin):
         self.auto_reply = False
         self.self_user_id = ''
         self.self_user_ids = frozenset()
+        self.context_endpoint = ''
 
     async def on_config(self, config, context):
+        endpoint = (config.values['desktop_context'] if 'desktop_context' in config.values
+                    else self.context_endpoint)
+        if not desktop_context.valid_endpoint(endpoint):
+            raise PluginError(common.INVALID_ARGUMENT)
         model = config.values['model'] if 'model' in config.values else self.model
         auto_reply = (config.values['auto_reply'] if 'auto_reply' in config.values
                       else self.auto_reply)
@@ -35,6 +42,7 @@ class AiReply(Plugin):
         # Apply a validated snapshot together: a rejected mode never changes the model or self id.
         self.model, self.auto_reply, self.self_user_id = model, auto_reply, self_user_id
         self.self_user_ids = self_user_ids
+        self.context_endpoint = endpoint
 
     async def on_event(self, event, context):
         if not event.HasField('message_received'):
@@ -60,26 +68,38 @@ class AiReply(Plugin):
         else:
             prompt = text
         key = 'ai-' + hashlib.sha256(event.event_id.encode()).hexdigest()
+        endpoint = self.context_endpoint
         try:
             saved = await context.storage_get(key)
         except PluginError as error:
             if error.code != common.NOT_FOUND:
                 raise
+            prepared = (await desktop_context.exchange(endpoint, event, 'prepare', prompt=prompt)
+                        if endpoint else None)
+            messages = prepared['messages'] if prepared else []
+            messages.append({'role': 'user', 'text': prompt})
             await context.storage_set(key, b'', key + '-start')
-            response = await context.model_chat(self.model, [{'role': 'user', 'text': prompt}], timeout=30)
-            saved = response.text.encode()
-            if not saved:
+            response = await context.model_chat(self.model, messages, timeout=30)
+            if not response.text:
                 return
+            saved = response.text.encode()
+            if prepared:
+                saved = b'\0ctx:' + json.dumps([prepared['persona'], response.text],
+                                               ensure_ascii=False).encode()
             await context.storage_set(key, saved, key + '-answer')
         if not saved:
             return  # Prior request is ambiguous; do not bill the model twice.
+        persona, answer = (json.loads(saved[5:]) if saved.startswith(b'\0ctx:') else (None, saved.decode()))
         action = actions.ActionEnvelope(action_id=key, idempotency_key=key + '-reply',
             trace_id=event.trace_id, requested_by='ai-reply', target_source=event.source,
             target=event.subject)
         action.deadline.FromDatetime(event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5))
         action.send_message.conversation.CopyFrom(event.message_received.conversation)
-        action.send_message.message.plain_text = saved.decode()
+        action.send_message.message.plain_text = answer
         await context.submit_action(action)
+        if endpoint and persona:
+            await desktop_context.exchange(endpoint, event, 'commit', prompt=prompt,
+                                           persona=persona, answer=answer)
 
 
 def create_plugin():

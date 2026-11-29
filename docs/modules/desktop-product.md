@@ -109,3 +109,25 @@ Python回归：`adapters/nonebot/.venv/bin/python -m pytest -q scripts/desktop/t
 最终打包验收可加 `--resource-root /移出源码的应用.app/Contents/Resources/runtime`，驱动会从
 该目录导入全部产品模块并验证来源；配合包内Python、最小PATH和空格路径证明独立运行。
 Host、adapter、委托worker的Python使用 `-B -s`，不写已签名bundle字节码、不读用户site。
+
+## 账号人设与记忆
+
+beta.4 在首次配置账号绑定或升级后启动时，用原 Core ACCOUNT UUID 初始化
+`reply-context/<UUID>/`。其中 `memory.sqlite3` 保存独立会话记忆，`personas/`
+保存人设草稿及原始导入文件，`active.json` 是当前发布快照。目录和文件仅本机用户可读写。
+该目录随现有停止后备份和原位恢复纳入归档。旧 QQ 配置与收发记录仍由原存储处理。
+
+桌面白名单新增 `persona-list`、`persona-import`、`persona-save`、`persona-select`。
+四者都接收明确的 QQ `account_id`，并返回 `active_id`、`active_revision` 和人设列表。
+导入接收本机普通文件 `path`，最多 256 KiB。保存接收 `persona_id`、`revision` 与
+`fields`，发布接收 `persona_id` 和 `revision`。应用后原子替换发布快照。保存草稿
+或导入时原发布快照继续生效。冲突返回 `persona_revision_conflict`，未知文件版本返回
+`persona_format_unsupported`，字段非法返回 `persona_invalid`。未完成首次接入的账号
+返回 `persona_account_unavailable`。产品锁串行化写操作和首次初始化。
+
+`reply_context.PersonaParsers` 的解码器接收文件字节，返回格式标识、规范化后的字段
+和暂不支持的字段。JSON 解码器按内容及版本选择 KiaraBot JSON v1 或 Character Card
+V2。扩展 YAML、PNG 等格式时可注册新的解码器，编辑和运行端继续使用统一字段。
+`reply_context.ReplyContext` 运行于本机运维进程，通过私有 Unix 套接字提供
+`prepare` 和 `commit`。这是桌面内测的同一系统用户信任域。SDK 封装 IPC，
+AI 插件通过 SDK 使用上下文，依旧通过 Core 访问模型与发送网关。

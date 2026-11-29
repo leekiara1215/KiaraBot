@@ -2,11 +2,16 @@
 
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
-const names = {overview:'总览',qq:'QQ 接入',messages:'消息记录',plugins:'插件',models:'模型服务',diagnostics:'诊断与日志',backup:'备份与设置'};
-const actionNames = {status:'读取状态',install:'安装本机运行环境',start:'启动服务',stop:'停止服务',doctor:'运行环境检查',diagnostics:'导出诊断报告',backup:'创建备份',restore:'恢复备份','trust-ca':'信任本机证书','plugin-import':'安装插件','plugin-enable':'启动插件','plugin-disable':'停止插件','plugin-uninstall':'卸载插件','plugin-config':'保存插件配置','model-config':'保存模型配置','qq-detect':'检测 QQ 组件','qq-install':'下载并准备 QQ 组件','qq-start':'启动 QQ 登录','qq-stop':'停止 QQ 组件','qq-logout':'退出 QQ 并重新准备扫码','message-list':'读取消息记录','qq-connect':'连接 QQ 账号','qq-save-adapter':'保存适配器配置','qq-start-adapter':'连接账号适配器','qq-stop-adapter':'断开账号适配器','qq-status':'检查 QQ 状态','qq-login-view':'读取登录二维码','admin-password':'读取初始管理员密码','plugin-list':'读取插件状态'};
+const names = {overview:'总览',qq:'QQ 接入',messages:'消息记录',personas:'人设',plugins:'插件',models:'模型服务',diagnostics:'诊断与日志',backup:'备份与设置'};
+const actionNames = {status:'读取状态',install:'安装本机运行环境',start:'启动服务',stop:'停止服务',doctor:'运行环境检查',diagnostics:'导出诊断报告',backup:'创建备份',restore:'恢复备份','trust-ca':'信任本机证书','plugin-import':'安装插件','plugin-enable':'启动插件','plugin-disable':'停止插件','plugin-uninstall':'卸载插件','plugin-config':'保存插件配置','model-config':'保存模型配置','qq-detect':'检测 QQ 组件','qq-install':'下载并准备 QQ 组件','qq-start':'启动 QQ 登录','qq-stop':'停止 QQ 组件','qq-logout':'退出 QQ 并重新准备扫码','message-list':'读取消息记录','persona-list':'读取人设','persona-import':'导入人设','persona-save':'保存草稿','persona-select':'应用人设','qq-connect':'连接 QQ 账号','qq-save-adapter':'保存适配器配置','qq-start-adapter':'连接账号适配器','qq-stop-adapter':'断开账号适配器','qq-status':'检查 QQ 状态','qq-login-view':'读取登录二维码','admin-password':'读取初始管理员密码','plugin-list':'读取插件状态'};
 const builtinMeta = {'local-reply':{name:'固定回复',icon:'↩',description:'验证消息收发闭环，收到文本后发送确认回复。'},'ai-reply':{name:'AI 回复',icon:'✦',description:'通过模型网关回复消息，模型服务和密钥可稍后配置。'},reminder:{name:'定时提醒',icon:'◷',description:'通过任务调度服务创建提醒，并在到期时发送消息。'}};
 const emptyMessageState = () => ({items:[],nextCursor:'',loaded:false,loading:false,error:null,older:false,filters:{direction:'all',status:'',conversation_id:''},updatedAt:null});
 const model = {page:'overview',info:null,status:null,qq:null,plugins:null,busy:false,busyAt:0,doctor:null,latestPath:null,messageAccount:null,messages:emptyMessageState()};
+const personaState={account:'', selected:'', data:null, draft:null, loading:false};
+const personaFields=[
+  ['name','角色名',100],['description','角色设定',800],['personality','说话风格',500],
+  ['scenario','场景',300],['examples','示例对话',400]
+];
 const qqAuto={attemptedAccount:null,pending:false,suspended:false,pauseReason:'自动接入已暂停，等待退出完成及新的登录状态。',logoutPending:false,awaitingReset:false,blockedAccount:null,expectedAccount:null,error:null};
 let pendingProduct=Promise.resolve();
 const invokeNative = (command,args={}) => {
@@ -211,14 +216,53 @@ function renderQQAccounts() {
     const status=connected?'已连接':row.enabled?'连接未就绪':row.resource_id?'已断开':'已保存';
     const account=esc(row.account_id);
     const canConnect=model.status?.running&&(!row.managed_native||(model.qq?.login?.online&&String(model.qq.login.self_id)===row.account_id));
-    return `<article class="account-row"><div><strong>QQ ${account}</strong> ${badge(status,connected?'ok':'warn')}<p class="subtitle">${row.managed_native?'内置 NapCat · 本机扫码':'外部 OneBot V11'}${row.enabled&&!connected&&row.connection?.code?` · ${esc(row.connection.code)}`:''}</p></div><div class="actions">
+    const detail=[row.managed_native?'':'外部 OneBot V11',row.enabled&&!connected?row.connection?.code:''].filter(Boolean).join(' · ');
+    return `<article class="account-row"><div><strong>QQ ${account}</strong> ${badge(status,connected?'ok':'warn')}${detail?`<p class="subtitle">${esc(detail)}</p>`:''}</div><div class="actions">
       <button class="button compact" data-history-account="${account}">消息记录</button>
-      ${row.managed_native?'':`<button class="button compact" data-edit-adapter="${account}">编辑适配器</button>`}
+      <button class="button compact" data-switch-adapter="${account}">切换适配器</button>
       ${connected?`<button class="button compact" data-action="qq-stop-adapter" data-account="${account}">断开</button>`:
         `${row.managed_native&&!canConnect?`<button class="button compact" data-action="qq-logout" data-account="${account}">扫码切换</button>`:
         `<button class="button compact" data-action="qq-start-adapter" data-account="${account}" ${canConnect?'':'disabled'}>连接</button>`}${row.enabled?`<button class="button compact" data-action="qq-stop-adapter" data-account="${account}">停止重连</button>`:''}`}
       </div></article>`;
   }).join('');
+}
+function showAdapterChoice(row) {
+  const account=row.account_id;
+  const login=model.qq?.login;
+  const sameLogin=login?.online===true&&String(login.self_id)===account;
+  const nativeLabel=sameLogin?'使用内置 NapCat':'重新扫码使用内置 NapCat';
+  const nativeHint=sameLogin?'使用本机已登录的这个 QQ。':
+    '将重新打开本机扫码。若本机已登录其他 QQ，其内置连接将断开。用本账号扫码后可手动接入。';
+  showModal(`切换适配器 · QQ ${account}`,`
+    <p>当前使用${row.managed_native?'内置 NapCat':'外部 OneBot V11'}</p>
+    <p class="dialog-note">${nativeHint}</p>
+    <button class="button" id="choose-native" ${!model.status?.running?'disabled':''}>${nativeLabel}</button>
+    <form id="switch-external"><h3>外部 OneBot V11</h3>
+      <label class="field">WebSocket 地址<input type="url" name="ws_url" required value="${esc(row.managed_native?'':row.ws_url||'')}" placeholder="ws://127.0.0.1:3001"></label>
+      <label class="field">访问令牌<input type="password" name="token" autocomplete="off" ${row.managed_native?'required':''}><small>${row.managed_native?'请输入外部服务的令牌。':'留空保留已保存的令牌。'}</small></label>
+      <p class="dialog-note">保存将断开此账号的适配器。保存后可在账号行点击「连接」。</p>
+      <button class="button primary" type="submit">保存外部适配器</button>
+    </form>`);
+  $('#choose-native').onclick=async()=>{
+    if(model.busy||qqAuto.pending)return;
+    $('#modal').close();
+    $('#modal-body').replaceChildren();
+    if(sameLogin){
+      qqAuto.expectedAccount=account;
+      await connectLoggedInQQ(true);
+    }else{
+      await handleAction('qq-logout',{account_id:account});
+    }
+  };
+  $('#switch-external').onsubmit=async event=>{
+    event.preventDefault();
+    if(model.busy)return;
+    const form=event.currentTarget;
+    const payload={account_id:account,...Object.fromEntries(new FormData(form))};
+    form.elements.token.value='';
+    const result=await act('qq-save-adapter',payload);
+    if(result?.ok)hideModal();
+  };
 }
 function updateQQAccounts() {
   const list=$('#qq-accounts-list');
@@ -311,6 +355,106 @@ async function readMessages(mode='refresh') {
   } catch(error){state.error=String(error.message||error);}
   finally{state.loading=false;if(state===model.messages)updateMessageResults();}
 }
+function renderPersonas() {
+  const accounts=qqAccounts().filter(row=>row.resource_id);
+  const card=personaState.data?.items.find(row=>row.id===personaState.selected);
+  const current=personaState.data;
+  const controls=`<label class="field">机器人 QQ<select id="persona-account">${accounts.map(row=>
+    `<option value="${esc(row.account_id)}" ${row.account_id===personaState.account?'selected':''}>QQ ${esc(row.account_id)}</option>`).join('')}</select></label>`;
+  const title='<div class="page-heading"><h1>人设</h1></div>';
+  if(!accounts.length)return title+'<section class="card"><p>完成 QQ 首次接入后，即可管理这个账号的人设。</p><button class="button" data-page="qq">前往 QQ 接入</button></section>';
+  return title+`<div class="two-column"><section class="card">${controls}
+    <div class="actions"><button type="button" class="button" id="persona-import" ${!current?'disabled':''}>导入人设文件</button></div>
+    <p class="subtitle">支持 KiaraBot JSON v1 和 Character Card V2 JSON。</p>
+    ${personaState.loading?'<p role="status">正在读取人设…</p>':''}
+    ${current?`<label class="field">人设文件<select id="persona-choice">${current.items.map(row=>
+      `<option value="${esc(row.id)}" ${row.id===personaState.selected?'selected':''}>${esc(row.fields.name)}${row.id===current.active_id?' · 使用中':''}</option>`).join('')}</select></label>`:''}
+    </section><section class="card">${card?`<form id="persona-form"><h2>编辑人设</h2>
+    ${personaFields.map(([key,label,limit])=>`<label class="field">${label}
+      ${key==='name'?`<input name="${key}" maxlength="${limit}" required value="${esc(personaState.draft[key])}">`:
+        `<textarea name="${key}" maxlength="${limit}">${esc(personaState.draft[key])}</textarea>`}</label>`).join('')}
+    ${card.ignored_fields.length?`<p class="note">已保留原文件。这些字段暂不参与回复：${esc(card.ignored_fields.join('、'))}</p>`:''}
+    <details class="details"><summary>预览人设文本</summary><pre id="persona-preview">${esc(personaPreview())}</pre></details>
+    <div class="actions"><button class="button" type="submit">保存草稿</button>
+      <button class="button primary" type="button" id="persona-apply">应用到此账号</button></div>
+    <p class="subtitle">应用后，从下一条 AI 回复起生效。</p>
+    </form>`:'<p>选择账号后加载人设。</p>'}</section></div>`;
+}
+function personaPreview() {
+  return personaFields.map(([key,label])=>[label,personaState.draft?.[key]?.trim()])
+    .filter(([,value])=>value).map(([label,value])=>`${label}：${value}`).join('\n');
+}
+function selectPersona(id) {
+  const card=personaState.data?.items.find(row=>row.id===id);
+  personaState.selected=card?.id||'';
+  personaState.draft=card?{...card.fields}:null;
+}
+async function personaAction(action,extra={}) {
+  if(model.busy||personaState.loading||!personaState.account)return null;
+  const account=personaState.account;
+  personaState.loading=true;
+  const result=await act(action,{account_id:account,...extra},{quiet:true,noRefresh:true});
+  personaState.loading=false;
+  if(result?.ok){
+    const prior=personaState.data;
+    personaState.data=result.data;
+    const target=action==='persona-import'?result.data.items.find(row=>!prior.items.some(old=>old.id===row.id))?.id:personaState.selected;
+    selectPersona(result.data.items.some(row=>row.id===target)?target:result.data.active_id);
+  }
+  if(model.page==='personas')renderPage();
+  return result;
+}
+async function openPersonas() {
+  const accounts=qqAccounts().filter(row=>row.resource_id);
+  if(!accounts.some(row=>row.account_id===personaState.account)){
+    personaState.account=accounts[0]?.account_id||'';
+    personaState.data=null;
+  }
+  if(!personaState.data)await personaAction('persona-list');
+}
+function wirePersonas() {
+  $('#persona-account')?.addEventListener('change',async event=>{
+    if(model.busy||personaState.loading)return;
+    personaState.account=event.target.value;
+    personaState.data=null;
+    selectPersona('');
+    renderPage();
+    await personaAction('persona-list');
+  });
+  $('#persona-choice')?.addEventListener('change',event=>{
+    selectPersona(event.target.value);
+    renderPage();
+  });
+  $('#persona-import')?.addEventListener('click',async()=>{
+    if(model.busy||personaState.loading)return;
+    try{
+      const path=await invokeNative('choose_file',{kind:'persona'});
+      if(path)await personaAction('persona-import',{path});
+    }catch{feedback('无法选择人设文件');}
+  });
+  const form=$('#persona-form');
+  if(!form)return;
+  form.addEventListener('input',event=>{
+    personaState.draft[event.target.name]=event.target.value;
+    $('#persona-preview').textContent=personaPreview();
+  });
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();
+    const card=personaState.data.items.find(row=>row.id===personaState.selected);
+    const result=await personaAction('persona-save',{persona_id:card.id,revision:card.revision,
+      fields:Object.fromEntries(new FormData(form))});
+    if(result?.ok)feedback('人设草稿已保存。');
+  });
+  $('#persona-apply').onclick=async()=>{
+    const card=personaState.data.items.find(row=>row.id===personaState.selected);
+    if(personaFields.some(([key])=>form.elements[key].value!==card.fields[key])){
+      feedback('请先保存当前编辑，再应用人设。','persona_unsaved',true);
+      return;
+    }
+    const result=await personaAction('persona-select',{persona_id:card.id,revision:card.revision});
+    if(result?.ok)feedback('人设已应用。');
+  };
+}
 function renderPlugins() {
   const plugins=(model.plugins?.plugins||model.status?.plugins||[]).filter((item)=>!item.uninstalled);
   let html=heading('用插件，让机器人做更多。','每个插件独立运行，可配置、可停用，也可以替换实现。','EXTEND YOUR BOT','<button class="button primary" data-pick="plugin">导入插件包 <span>＋</span></button>');
@@ -341,7 +485,7 @@ function renderBackup() {
 function renderPage() {
   $('#breadcrumb').textContent=names[model.page];
   document.querySelectorAll('.nav').forEach((item)=>{item.classList.toggle('active',item.dataset.page===model.page);item.setAttribute('aria-current',item.dataset.page===model.page?'page':'false');});
-  const renderer={overview:renderOverview,qq:renderQQ,messages:renderMessages,plugins:renderPlugins,models:renderModels,diagnostics:renderDiagnostics,backup:renderBackup}[model.page];
+  const renderer={overview:renderOverview,qq:renderQQ,messages:renderMessages,personas:renderPersonas,plugins:renderPlugins,models:renderModels,diagnostics:renderDiagnostics,backup:renderBackup}[model.page];
   $('#content').innerHTML=renderer();
   wireForms();
   if(model.busy)document.querySelectorAll('#content button[type=submit], [data-action], [data-builtin], [data-plugin-action], [data-open], [data-pick]').forEach((element)=>{element.disabled=true;});
@@ -358,9 +502,11 @@ async function navigate(page) {
   model.page=page;renderPage();
   if(page==='qq'&&!model.busy){await refresh(false);}
   if(page==='messages')await readMessages();
+  if(page==='personas'){await openPersonas();if(model.page==='personas')renderPage();}
   if(page==='plugins'&&!model.busy){const result=await act('plugin-list',{}, {quiet:true,noRefresh:true});if(result?.ok){model.plugins=result.data;renderPage();}}
 }
 function wireForms(){
+  if(model.page==='personas')wirePersonas();
   $('#message-account')?.addEventListener('change',event=>selectMessageAccount(event.target.value));
   $('#message-filters')?.addEventListener('submit',async(event)=>{event.preventDefault();if(model.messages.loading)return;model.messages.filters=Object.fromEntries(new FormData(event.target));await readMessages();});
   $('#install-form')?.addEventListener('submit',async(event)=>{event.preventDefault();const password=$('#install-password').value;const retry=$('#retry-blocked');if(retry&&!retry.checked){feedback('请先查看诊断，并确认允许核对未完成的安装。','install_blocked',true);return;}const payload={};if(password)payload.password=password;if(retry)payload.retry_blocked=true;$('#install-password').value='';const result=await act('install',payload);if(result?.ok)feedback('本机环境已安装。点击“启动服务”继续。');});
@@ -425,10 +571,9 @@ document.addEventListener('click',async(event)=>{
     model.messages=emptyMessageState();
     await navigate('messages');return;
   }
-  if(target.dataset.editAdapter){
-    const row=qqAccounts().find(item=>item.account_id===target.dataset.editAdapter);
-    const form=$('#qq-form');
-    if(row&&form){form.reset();form.elements.account_id.value=row.account_id;form.elements.ws_url.value=row.ws_url||'';form.elements.ws_url.focus();}
+  if(target.dataset.switchAdapter){
+    const row=qqAccounts().find(item=>item.account_id===target.dataset.switchAdapter);
+    if(row&&!model.busy)showAdapterChoice(row);
     return;
   }
   if(target.dataset.messages){await readMessages(target.dataset.messages);return;}
@@ -441,7 +586,7 @@ document.addEventListener('click',async(event)=>{
   if(target.dataset.config){const id=target.dataset.config;showModal('插件配置','<p class="dialog-note">填写插件支持的键值配置。值必须是字符串；服务返回实际应用状态。</p><form id="config-form"><label class="field">配置（JSON 对象）<textarea id="config-values" spellcheck="false">{\n  \n}</textarea></label><button class="button primary" type="submit">保存配置</button></form>');$('#config-form').onsubmit=async(event)=>{event.preventDefault();let values;try{values=JSON.parse($('#config-values').value);if(!values||Array.isArray(values)||typeof values!=='object'||Object.values(values).some((value)=>typeof value!=='string'))throw new Error();}catch{feedback('配置必须是字符串键值组成的 JSON 对象。','config_invalid',true);return;}hideModal();const result=await act('plugin-config',{id,values});if(result?.ok){feedback('配置已保存',result.data.plugin?.apply_state||result.data.apply_state||'请查看插件实际应用状态');await navigate('plugins');}};return;}
   if(target.dataset.action){await handleAction(target.dataset.action,target.dataset.account?{account_id:target.dataset.account}:{});}
 });
-$('#refresh').onclick=async()=>{await refresh();if(model.page==='messages')await readMessages();};
+$('#refresh').onclick=async()=>{await refresh();if(model.page==='messages')await readMessages();if(model.page==='personas')await personaAction('persona-list');};
 $('#open-panel').onclick=()=>invokeNative('open_destination',{destination:'panel'}).then((result)=>{if(!result.ok)feedback(result.message,result.code,true);}).catch((error)=>feedback('无法打开业务面板',String(error),true));
 $('#modal-close').onclick=hideModal;
 $('#modal').addEventListener('cancel',()=>{$('#modal-body').replaceChildren();});

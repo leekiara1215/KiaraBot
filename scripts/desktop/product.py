@@ -38,6 +38,7 @@ import plugin
 import host
 import adapter
 import delegations
+import reply_context
 import importlib.util
 _launcher_spec = importlib.util.spec_from_file_location('desktop_launcher_cli', Path(__file__).with_name('kiarabot.py'))
 kiarabot = importlib.util.module_from_spec(_launcher_spec)
@@ -49,7 +50,7 @@ ACTIONS = frozenset(('status', 'install', 'start', 'stop', 'doctor', 'diagnostic
                     'plugin-config', 'model-config', 'qq-detect', 'qq-install',
                     'qq-start', 'qq-stop', 'qq-status', 'qq-connect', 'qq-login-view',
                     'qq-logout', 'qq-save-adapter', 'qq-start-adapter', 'qq-stop-adapter',
-                    'message-list'))
+                    'message-list', 'persona-list', 'persona-import', 'persona-save', 'persona-select'))
 READ_ACTIONS = frozenset(('status', 'doctor', 'diagnostics', 'admin-password',
                          'plugin-list', 'qq-detect', 'qq-status', 'qq-login-view', 'message-list'))
 MAX_REQUEST = 1024 * 1024
@@ -273,6 +274,9 @@ class Product:
                                self.layout.load_endpoints())
         result = supervisor.Supervisor(self.layout).start()
         document = self.registry()
+        for qq in document['qq_accounts'].values():
+            if qq.get('resource_id'):
+                reply_context.AccountContext(self.layout, qq['resource_id']).initialize()
         for item in document['plugins']:
             if not item.get('uninstalled') and not item.get('delete_operation') and not item.get('principal_id'):
                 manifest = plugin.load_package(item['root']).manifest
@@ -287,7 +291,7 @@ class Product:
                 if not item.get('uninstalled'):
                     self.ensure_plugin_configuration(item)
         enabled = [row for row in self.registry()['qq_accounts'].values() if row.get('enabled', True)]
-        if enabled:
+        if enabled or document.get('model_id'):
             self.ensure_reply_mode()
         result['adapters'] = {}
         for qq in enabled:
@@ -853,7 +857,8 @@ class Product:
             values['self_user_id'] = ''
             values['self_user_ids'] = ','.join(accounts)
             if ai:
-                values.update({'model': self.registry()['model_id'], 'auto_reply': True})
+                values.update({'model': self.registry()['model_id'], 'auto_reply': True,
+                               'desktop_context': str(reply_context.socket_path(self.layout))})
                 principal = self.ensure_plugin_identity(replacement)
                 self.grant_principal(principal, [('RESOURCE_MODEL', document['model_id'], ('model.chat',))])
             else:
@@ -952,6 +957,7 @@ class Product:
             qq.update(resource_id=resource_id, adapter_instance_id=adapter_id)
         document = self.registry()
         self.save_qq_account(document, qq, default=qq.get('managed_native', False))
+        reply_context.AccountContext(self.layout, qq['resource_id']).initialize()
         reply = self.ensure_reply_mode()
         try:
             result = self.start_adapter(qq)
@@ -1250,7 +1256,23 @@ class Product:
         return {'model_id': model_id, 'configured': True, 'real_provider_tested': False,
                 'result': result, 'reply_mode': reply}
 
+    def persona_action(self, action, payload):
+        self.require_installed()
+        qq = self.qq_account(self.registry(), payload.get('account_id'))
+        account = reply_context.AccountContext(self.layout, qq.get('resource_id'))
+        if not account.active_path.is_file():
+            account.initialize()
+        if action == 'persona-import':
+            account.import_file(payload.get('path'))
+        elif action == 'persona-save':
+            account.save(payload)
+        elif action == 'persona-select':
+            account.select(payload)
+        return account.list()
+
     def dispatch(self, action, payload):
+        if action in ('persona-list', 'persona-import', 'persona-save', 'persona-select'):
+            return self.persona_action(action, payload)
         direct = {'status': self.status, 'install': self.install, 'start': self.start,
                   'stop': self.stop, 'doctor': self.doctor, 'diagnostics': self.diagnostics,
                   'plugin-import': self.import_plugin, 'plugin-list': self.plugin_list,

@@ -1,7 +1,7 @@
 {
   "id": "ai-reply",
   "name": "AI reply example",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "api_version": "kiarabot.plugin.v1",
   "runtime": "python-rpc",
   "entrypoint": "ai_reply:create_plugin",

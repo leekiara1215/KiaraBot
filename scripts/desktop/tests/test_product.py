@@ -51,7 +51,8 @@ def test_reply_mode_stops_previous_before_enabling_default(tmp_path, monkeypatch
     assert instance.ensure_reply_mode()['ready']
     assert calls[:2] == [('state', opposite, False), ('import', selected)]
     assert configured[0]['values']['self_user_ids'] == '12345'
-    if ai: assert configured[0]['values'] == {'self_user_id': '', 'self_user_ids': '12345', 'model': 'model-id', 'auto_reply': True}
+    if ai: assert configured[0]['values'] == {'self_user_id': '', 'self_user_ids': '12345', 'model': 'model-id', 'auto_reply': True,
+                                                     'desktop_context': str(product.reply_context.socket_path(instance.layout))}
     else: assert configured[0]['values']['prefix'] == '保留：'
     assert instance.registry()['reply_mode']['mode'] == ('ai' if ai else 'local')
 

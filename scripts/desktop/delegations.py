@@ -19,6 +19,7 @@ import layout as lm
 import messaging
 import services
 import process_identity
+import reply_context
 
 _REFRESHERS = {}
 
@@ -176,20 +177,21 @@ def main():
         running = False
     signal.signal(signal.SIGTERM, shutdown)
     signal.signal(signal.SIGINT, shutdown)
-    while running:
-        try:
-            refresh(layout)
-            lm.write_private_json(layout.run_dir / 'delegations-health.json', {'last_success': time.time()})
-        except Exception as error:
-            # Stable type only: token/provider text never enters the log.
-            print('delegation_refresh_failed type=' + type(error).__name__, flush=True)
-            previous = lm.read_private_json(layout.run_dir / 'delegations-health.json', required=False) or {}
-            previous['error'] = type(error).__name__
-            lm.write_private_json(layout.run_dir / 'delegations-health.json', previous)
-        for _ in range(200):
-            if not running:
-                break
-            time.sleep(.1)
+    with reply_context.serve(layout):
+        while running:
+            try:
+                refresh(layout)
+                lm.write_private_json(layout.run_dir / 'delegations-health.json', {'last_success': time.time()})
+            except Exception as error:
+                # Stable type only: token/provider text never enters the log.
+                print('delegation_refresh_failed type=' + type(error).__name__, flush=True)
+                previous = lm.read_private_json(layout.run_dir / 'delegations-health.json', required=False) or {}
+                previous['error'] = type(error).__name__
+                lm.write_private_json(layout.run_dir / 'delegations-health.json', previous)
+            for _ in range(200):
+                if not running:
+                    break
+                time.sleep(.1)
 
 
 if __name__ == '__main__':

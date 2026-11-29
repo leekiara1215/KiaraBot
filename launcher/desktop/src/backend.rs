@@ -40,6 +40,10 @@ const ACTIONS: &[&str] = &[
     "qq-start-adapter",
     "qq-stop-adapter",
     "message-list",
+    "persona-list",
+    "persona-import",
+    "persona-save",
+    "persona-select",
 ];
 
 pub struct Options {
@@ -273,6 +277,7 @@ pub fn choose_file(kind: &str) -> Result<Option<String>, String> {
     let script = match kind {
         "plugin" => "POSIX path of (choose file with prompt \"选择 KiaraBot 插件 ZIP 包\")",
         "restore" => "POSIX path of (choose file with prompt \"选择 KiaraBot 备份文件\")",
+        "persona" => "POSIX path of (choose file with prompt \"选择人设文件\")",
         _ => return Err("file_dialog_kind_invalid".into()),
     };
     let output = Command::new("/usr/bin/osascript")
