@@ -362,7 +362,8 @@ class NativeQQ:
             _private_dir(directory)
         layout_module.write_private_bytes(self.host_executable, self.host_resource.read_bytes(), mode=0o700)
         plist = {'CFBundleExecutable': 'QQ', 'CFBundleIdentifier': 'dev.kiarabot.qqhost',
-                 'CFBundleName': 'QQ', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1'}
+                 'CFBundleName': 'QQ', 'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1',
+                 'LSUIElement': True}
         layout_module.write_private_bytes(self.host_app / 'Contents/Info.plist', plistlib.dumps(plist))
         for name in ('Frameworks', 'Resources'):
             link = self.host_app / 'Contents' / name

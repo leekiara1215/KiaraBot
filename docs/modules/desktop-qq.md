@@ -52,6 +52,11 @@ Frameworks 链接。host 加载私有腾讯 QQNT.framework 的导出 C 入口
 固定 NapCat。不会启动 QQ 的应用自动更新入口，也不调用未初始化的 `node::Start`。
 该方式不修改系统安全设置、不关闭系统校验，不修改或重新签名腾讯组件。
 
+自有宿主的 Info.plist 固定设置 `LSUIElement=true`，以 macOS 后台代理运行，不在 Dock
+或应用切换器显示额外 QQ 占位图标；KiaraBot 主窗口和扫码入口保留。已有安装应用该设置时，
+先校验组件完整性、停止自有 QQ 进程，再更新宿主 plist 和组件记录中对应的 SHA-256；
+保留登录数据，重启后检查登录状态。此设置只属于 KiaraBot 生成的宿主，不修改腾讯 QQ.app。
+
 NAPCAT_QQ_DATA_DIR、NAPCAT_WORKDIR、QQ 版本配置和包路径均明确指向私有目录。QQ
 自动热更新启动入口不执行；NapCat 不发起自动更新，每次启动重新核验入口及 native 文件；
 发现外部更新暂存记录拒绝启动。安装/启停通过实例文件锁串行化。停止只针对本模块持久记录、

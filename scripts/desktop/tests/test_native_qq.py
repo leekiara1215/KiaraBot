@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import plistlib
 from pathlib import Path
 import stat
 import runpy
@@ -266,6 +267,9 @@ def test_host_only_links_to_private_unmodified_qq(manager,tmp_path):
     manager.host_resource.write_bytes(b'pinned host')
     manager._install_host()
     manager._verify_host()
+    host_info = plistlib.loads((manager.host_app/'Contents/Info.plist').read_bytes())
+    assert host_info['LSUIElement'] is True
+    assert host_info['CFBundleIdentifier'] == 'dev.kiarabot.qqhost'
     link=manager.host_app/'Contents/Resources'
     assert link.readlink()==manager.bundle/'Contents/Resources'
     assert not manager.bundle.exists()
