@@ -17,7 +17,8 @@ Tauri 桌面入口 + 内置六服务/PostgreSQL/Python，完全不依赖 Docker�
 安装向导、QQ 组件准备、插件管理、诊断与备份走独立外层运维模块；业务仍通过正式契约。
 
 - 使用说明：[macOS 内测版](docs/macos-beta-user-guide.md)
-- 交付范围和验收：[内测交付记录](docs/plans/macos-beta-delivery.md)
+- 架构与交付范围：[内测交付记录](docs/plans/macos-beta-delivery.md)
+- 安装包与实际验证：[最终验收记录](docs/plans/macos-beta-acceptance.md)
 - 构建：[原生打包](docs/modules/desktop-packaging.md)
 
 下文 reference 和 Compose 是独立历史/服务器部署路径，不是本内测包的运行前置。

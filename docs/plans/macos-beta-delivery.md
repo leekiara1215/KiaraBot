@@ -56,7 +56,9 @@ Rust：workspace/desktop 的 `cargo fmt --check`、`cargo clippy --locked --all-
   原官方发行资产已不可用，固定社区历史归档及证据边界见 `desktop-qq.md`。
 - 真实受管插件回复、配置 Applied/Rejected 与回滚、启停、备份恢复、卸载后重装已通过；
   桌面真实 WKWebView 自检通过。AI 实际模型网关调用与事件防重、提醒到期回送已跑通。
-- 最终包重定位与最终交付证据仍需完成，不能以本计划的目标声明成功。
+- 最终 `ed5f43ce` 源码包已完成源码外重定位、最小环境与全新数据目录验收：固定回复、
+  配置回滚、重启、备份恢复及凭据查询、卸载重装、AI 防重、提醒和原生 QQ 待扫码均通过。
+  安装包、签名、校验值、真实检查与人工验收边界见[最终验收记录](macos-beta-acceptance.md)。
 
 实际新增契约说明包括 GetResourceState 的合法 scope 元数据、Host 部署 profile 和
 Plugin SDK 私有诊断选项；配置状态的 target 实现登记与非空配置校验同步到 `proto/tests/`
