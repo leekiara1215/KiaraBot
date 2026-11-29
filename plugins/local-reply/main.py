@@ -17,19 +17,26 @@ class LocalReply(Plugin):
     def __init__(self, now=None):
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._prefix = _PREFIX
+        self._self_user_id = ''
 
     async def on_config(self, config, context):
-        prefix = config.values['prefix'] if 'prefix' in config.values else _PREFIX
-        if not isinstance(prefix, str) or len(prefix.encode('utf-8')) > 256:
+        prefix = config.values['prefix'] if 'prefix' in config.values else self._prefix
+        self_user_id = (config.values['self_user_id'] if 'self_user_id' in config.values
+                        else self._self_user_id)
+        if (not isinstance(prefix, str) or len(prefix.encode('utf-8')) > 256 or
+                not isinstance(self_user_id, str) or len(self_user_id) > 128 or
+                any(character.isspace() for character in self_user_id)):
             raise PluginError(common.INVALID_ARGUMENT)
-        self._prefix = prefix
+        self._prefix, self._self_user_id = prefix, self_user_id
 
     async def on_event(self, event, context):
         if not event.HasField('message_received'):
             return
         message = event.message_received
         if (not message.message.plain_text.strip() or
+                message.message.plain_text.lstrip().startswith('/') or
                 message.sender_id == event.source.account_id or
+                (self._self_user_id and message.sender_id == self._self_user_id) or
                 message.conversation.type not in
                 (common.ConversationRef.GROUP, common.ConversationRef.PRIVATE)):
             return

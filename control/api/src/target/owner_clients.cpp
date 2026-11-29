@@ -502,6 +502,11 @@ private:
                  std::string_view delegation) override {
     return unary(&wire::RuntimeService::Stub::CreateAccount, input, delegation);
   }
+  OwnerOutcome<wire::RuntimeListMessageRecordsResponse>
+  list_message_records(const wire::RuntimeListMessageRecordsRequest& input,
+                       std::string_view delegation) override {
+    return unary(&wire::RuntimeService::Stub::ListMessageRecords, input, delegation);
+  }
   OwnerOutcome<wire::RuntimeListAccountsResponse>
   list_accounts(const wire::RuntimeListAccountsRequest& input,
                 std::string_view delegation) override {

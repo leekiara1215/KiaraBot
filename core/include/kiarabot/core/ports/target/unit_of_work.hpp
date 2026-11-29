@@ -7,6 +7,7 @@
 
 #include "kiarabot/core/domain/target/audit_query.hpp"
 #include "kiarabot/core/domain/target/invariants.hpp"
+#include "kiarabot/core/domain/target/message_history.hpp"
 #include "kiarabot/core/domain/target/model_gateway.hpp"
 #include "kiarabot/core/domain/target/persistence.hpp"
 #include "kiarabot/core/ports/target/host_command_ports.hpp"
@@ -350,6 +351,12 @@ public:
 };
 class RuntimeUnitOfWork : public UnitOfWork {
 public:
+  // Read-only, exact account history over existing persisted events/send actions. Partial
+  // adapters fail closed rather than pretending that no messages have been received.
+  virtual Outcome<std::vector<MessageHistoryRecord>>
+  list_message_records(const MessageHistoryQuery&) {
+    return rejected(ErrorCode::CapabilityNotSupported, Recovery::Diagnose);
+  }
   // Borrows this transaction. Persisted with the parent receipt; no independent commit.
   virtual Outcome<std::optional<RuntimeManagementReceipt>> management_receipt(const ReceiptKey&) {
     return rejected(ErrorCode::CapabilityNotSupported, Recovery::Diagnose);

@@ -22,6 +22,106 @@ std::optional<OwnerHttpResult> handle_accounts(const RequestContext& context, co
       (path.starts_with(kBind) || path == "/api/v1/accounts" || path.starts_with(kPolicy))) {
     return context.error(wire::UPSTREAM_UNAVAILABLE);
   }
+  if (path.starts_with(kPolicy) && path.ends_with("/messages")) {
+    if (method != "GET") {
+      return context.method_not_allowed();
+    }
+    const auto account = path.substr(kPolicy.size(), path.size() - kPolicy.size() - 9);
+    const auto query = parse_query(request.target);
+    if (!canonical_uuid(account) || !query || !request.body.empty()) {
+      return context.error(wire::INVALID_ARGUMENT);
+    }
+    wire::RuntimeListMessageRecordsRequest input;
+    *input.mutable_account_scope() = account_scope(account);
+    input.set_direction("all");
+    input.set_status("all");
+    input.set_page_size(50);
+    for (const auto& [name, value] : *query) {
+      if (name == "direction") {
+        if (value != "all" && value != "received" && value != "sent") {
+          return context.error(wire::INVALID_ARGUMENT);
+        }
+        input.set_direction(value);
+      } else if (name == "status") {
+        const std::set<std::string_view> statuses{"all",        "received",  "accepted",
+                                                  "dispatched", "succeeded", "failed",
+                                                  "expired",    "cancelled", "unknown"};
+        if (!statuses.contains(value)) {
+          return context.error(wire::INVALID_ARGUMENT);
+        }
+        input.set_status(value);
+      } else if (name == "conversation_id") {
+        if (value.empty() || value.size() > 256 || value.find('\0') != std::string::npos) {
+          return context.error(wire::INVALID_ARGUMENT);
+        }
+        input.set_conversation_id(value);
+      } else if (name == "cursor") {
+        if (value.size() > 4096 || value.find('\0') != std::string::npos) {
+          return context.error(wire::INVALID_ARGUMENT);
+        }
+        input.set_cursor(value);
+      } else if (name == "limit") {
+        std::uint32_t limit = 0;
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), limit);
+        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() || limit < 1 ||
+            limit > 100) {
+          return context.error(wire::INVALID_ARGUMENT);
+        }
+        input.set_page_size(limit);
+      } else {
+        return context.error(wire::INVALID_ARGUMENT);
+      }
+    }
+    if (!fill_context(input.mutable_context(), request_id, trace_id, request)) {
+      return context.error(wire::INVALID_ARGUMENT);
+    }
+    auto delegation = context.delegate(ports.delegation_, "runtime", wire::PERMISSION_MESSAGE_READ,
+                                       input.account_scope());
+    if (const auto* failure = std::get_if<OwnerFailure>(&delegation)) {
+      return context.failure(*failure);
+    }
+    auto result = ports.resources_->list_message_records(input, std::get<std::string>(delegation));
+    if (const auto* failure = std::get_if<OwnerFailure>(&result)) {
+      return context.failure(*failure);
+    }
+    const auto& page = std::get<wire::RuntimeListMessageRecordsResponse>(result);
+    Json items = Json::array();
+    for (const auto& record : page.items()) {
+      // A malformed owner response must not leak another account's content to the caller.
+      if (record.account_id() != account || (!record.conversation().account_id().empty() &&
+                                             record.conversation().account_id() != account)) {
+        return context.error(wire::INTERNAL);
+      }
+      Json segments = Json::array();
+      for (const auto& segment : record.segments()) {
+        segments.push_back(
+            {{"type", segment.type()}, {"text", segment.text()}, {"id", segment.id()}});
+      }
+      items.push_back({{"id", record.id()},
+                       {"account_id", record.account_id()},
+                       {"adapter_id", record.adapter_id()},
+                       {"direction", record.direction()},
+                       {"occurred_at", json_time(record.occurred_at())},
+                       {"recorded_at", json_time(record.recorded_at())},
+                       {"conversation",
+                        {{"id", record.conversation().id()},
+                         {"type", wire::ConversationRef::Type_Name(record.conversation().type())}}},
+                       {"sender_id", record.sender_id()},
+                       {"text", record.text()},
+                       {"truncated", record.truncated()},
+                       {"segments", std::move(segments)},
+                       {"status", record.status()},
+                       {"execution_outcome", record.execution_outcome()},
+                       {"platform_message_id", record.platform_message_id()},
+                       {"event_id", record.event_id()},
+                       {"action_id", record.action_id()},
+                       {"error_code", record.error_code()}});
+    }
+    return OwnerHttpResult{200, Json{{"items", std::move(items)},
+                                     {"next_cursor", page.next_cursor()},
+                                     {"retention_days", page.retention_days()}}
+                                    .dump()};
+  }
   if (path.starts_with(kBind)) {
     const auto account = std::string{path.substr(kBind.size())};
     if (account.empty() || account.find('/') != std::string::npos) {

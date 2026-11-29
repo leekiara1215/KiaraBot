@@ -94,6 +94,12 @@ public:
 class RuntimeResourcesPort {
 public:
   virtual ~RuntimeResourcesPort() = default;
+  // Read-only, account-scoped history. Runtime owns filtering, cursors and safe content projection.
+  virtual OwnerOutcome<kiarabot::v1::RuntimeListMessageRecordsResponse>
+  list_message_records(const kiarabot::v1::RuntimeListMessageRecordsRequest&, std::string_view) {
+    return OwnerFailure{kiarabot::v1::CAPABILITY_NOT_SUPPORTED, false};
+  }
+
   virtual OwnerOutcome<kiarabot::v1::RuntimeCreateAccountResponse>
   create_account(const kiarabot::v1::RuntimeCreateAccountRequest&, std::string_view) {
     return OwnerFailure{kiarabot::v1::CAPABILITY_NOT_SUPPORTED, false};

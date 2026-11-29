@@ -385,9 +385,11 @@ def ensure_private_directory(path):
 class TrialState:
     """Persisted non-secret provisioning state (identities, delivery metadata, fingerprints)."""
 
-    def __init__(self, data_dir, install_id=None):
+    def __init__(self, data_dir, install_id=None, *, state_name=STATE_NAME):
         self.data_dir = Path(data_dir)
-        self.path = self.data_dir / "config" / STATE_NAME
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json', state_name):
+            raise ProvisionError("trial_state_unsafe", "invalid state file name")
+        self.path = self.data_dir / "config" / state_name
         self.document = self._load()
         if install_id and not self.document.get("install_id"):
             self.document["install_id"] = install_id
@@ -592,12 +594,13 @@ def build_assignment_rows(installation_document, resources):
 # -- provisioning --------------------------------------------------------------------------
 
 class Provisioner:
-    def __init__(self, data_dir=None, event=None):
+    def __init__(self, data_dir=None, event=None, *, state_name=STATE_NAME):
         from messaging import Installation  # noqa: PLC0415 - sibling module
 
         self.installation = Installation(data_dir)
         self.data_dir = Path(self.installation.data_dir)
-        self.state = TrialState(self.data_dir, self.installation.installation.get("install_id"))
+        self.state = TrialState(self.data_dir, self.installation.installation.get("install_id"),
+                                state_name=state_name)
         self.client = None
         self.stack = StackControl(self.data_dir)
         self.events = event or (lambda name, detail=None: None)

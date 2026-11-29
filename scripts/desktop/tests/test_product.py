@@ -6,12 +6,177 @@ import stat
 import sys
 import tarfile
 import zipfile
+import copy
+from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import layout
 import product
+
+
+@pytest.mark.parametrize('ai', [False, True])
+def test_reply_mode_stops_previous_before_enabling_default(tmp_path, monkeypatch, ai):
+    instance = installed_product(tmp_path, monkeypatch)
+    selected, opposite = ('ai-reply', 'local-reply') if ai else ('local-reply', 'ai-reply')
+    document = {'plugins': [{'id': opposite, 'plugin_type_id': opposite, 'desired': 'DESIRED_RUNNING'}],
+                'qq': {'account_id': '12345'}}
+    if ai: document.update(model_id='model-id', model_alias='default')
+    instance.save(document)
+    calls = []
+    def set_plugin(payload, enabled):
+        calls.append(('state', payload['id'], enabled))
+        saved, item = instance.plugin_item(payload['id'])
+        item['desired'] = 'DESIRED_RUNNING' if enabled else 'DESIRED_STOPPED'
+        instance.save(saved)
+    def import_plugin(payload):
+        calls.append(('import', payload['builtin']))
+        assert instance.plugin_item(opposite)[1]['desired'] == 'DESIRED_STOPPED'
+        saved = instance.registry()
+        item = {'id': selected, 'instance_id': selected, 'plugin_type_id': selected,
+                'desired': 'DESIRED_RUNNING', 'last_applied_values': {'prefix': '保留：'} if not ai else {}}
+        saved['plugins'].append(item); instance.save(saved)
+        return item
+    configured = []
+    monkeypatch.setattr(instance, 'set_plugin', set_plugin)
+    monkeypatch.setattr(instance, 'import_plugin', import_plugin)
+    monkeypatch.setattr(instance, 'plugin_config', configured.append)
+    monkeypatch.setattr(instance, 'ensure_plugin_identity', lambda _: 'principal')
+    monkeypatch.setattr(instance, 'grant_principal', lambda *_: None)
+    monkeypatch.setattr(instance, 'instance', lambda _: {'state': {'registered': True}})
+    monkeypatch.setattr(instance, 'reply_plugin_ready', lambda _: True)
+    monkeypatch.setattr(instance, 'reply_mode_status', lambda: {'ready': True})
+    monkeypatch.setattr(product.delegations, 'start', lambda _: None)
+    assert instance.ensure_reply_mode()['ready']
+    assert calls[:2] == [('state', opposite, False), ('import', selected)]
+    assert configured[0]['values']['self_user_id'] == '12345'
+    if ai: assert configured[0]['values'] == {'self_user_id': '12345', 'model': 'model-id', 'auto_reply': True}
+    else: assert configured[0]['values']['prefix'] == '保留：'
+    assert instance.registry()['reply_mode']['mode'] == ('ai' if ai else 'local')
+
+
+def test_failed_ai_switch_restores_local_handler(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    previous = {'id': 'local', 'plugin_type_id': 'local-reply', 'desired': 'DESIRED_RUNNING'}
+    instance.save({'model_id': 'model-id', 'model_alias': 'default', 'plugins': [previous],
+                   'reply_mode': {'mode': 'local', 'installation_id': 'local'}})
+    calls = []
+    monkeypatch.setattr(instance, 'set_plugin', lambda payload, enabled: calls.append((payload['id'], enabled)))
+    replacement = {'id': 'ai', 'plugin_type_id': 'ai-reply', 'desired': 'DESIRED_RUNNING'}
+    def import_plugin(_):
+        saved = instance.registry(); saved['plugins'].append(replacement); instance.save(saved)
+        return replacement
+    monkeypatch.setattr(instance, 'import_plugin', import_plugin)
+    monkeypatch.setattr(instance, 'plugin_item', lambda _: ({}, copy.deepcopy(replacement)))
+    monkeypatch.setattr(instance, 'ensure_plugin_identity', lambda _: 'principal')
+    monkeypatch.setattr(instance, 'grant_principal', lambda *_: None)
+    def reject(_): raise product.ProductError('plugin_config_rejected', 'fixture')
+    monkeypatch.setattr(instance, 'plugin_config', reject)
+    with pytest.raises(product.ProductError, match='fixture'):
+        instance.ensure_reply_mode()
+    assert calls[-3:] == [('local', False), ('ai', False), ('local', True)]
+    assert instance.registry()['reply_mode']['mode'] == 'local'
+
+
+def test_partial_import_must_stop_new_handler_before_restoring_previous(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save({'model_id': 'model-id', 'model_alias': 'default', 'plugins': [
+        {'id': 'local', 'plugin_type_id': 'local-reply', 'desired': 'DESIRED_RUNNING'}]})
+    calls = []
+    def set_plugin(payload, enabled):
+        calls.append((payload['id'], enabled))
+        saved, item = instance.plugin_item(payload['id'])
+        item['desired'] = 'DESIRED_RUNNING' if enabled else 'DESIRED_STOPPED'; instance.save(saved)
+    def partial_import(_):
+        saved = instance.registry(); saved['plugins'].append(
+            {'id': 'partial-ai', 'plugin_type_id': 'ai-reply', 'desired': 'DESIRED_RUNNING'})
+        instance.save(saved)
+        raise product.ProductError('plugin_config_pending', 'partial import')
+    monkeypatch.setattr(instance, 'set_plugin', set_plugin)
+    monkeypatch.setattr(instance, 'import_plugin', partial_import)
+    with pytest.raises(product.ProductError, match='partial import'):
+        instance.ensure_reply_mode()
+    assert calls[-2:] == [('partial-ai', False), ('local', True)]
+    assert instance.plugin_item('partial-ai')[1]['desired'] == 'DESIRED_STOPPED'
+
+
+def test_uncertain_new_handler_stop_never_enables_previous(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save({'model_id': 'model-id', 'model_alias': 'default', 'plugins': [
+        {'id': 'local', 'plugin_type_id': 'local-reply', 'desired': 'DESIRED_RUNNING'}]})
+    calls = []
+    def set_plugin(payload, enabled):
+        calls.append((payload['id'], enabled))
+        if payload['id'] == 'partial-ai': raise RuntimeError('unknown stop')
+    def partial_import(_):
+        saved = instance.registry(); saved['plugins'].append(
+            {'id': 'partial-ai', 'plugin_type_id': 'ai-reply', 'desired': 'DESIRED_RUNNING'})
+        instance.save(saved)
+        raise product.ProductError('plugin_config_pending', 'partial import')
+    monkeypatch.setattr(instance, 'set_plugin', set_plugin)
+    monkeypatch.setattr(instance, 'import_plugin', partial_import)
+    with pytest.raises(product.ProductError) as error:
+        instance.ensure_reply_mode()
+    assert error.value.code == 'reply_mode_recovery_pending'
+    assert not any(enabled for _, enabled in calls)
+
+
+def test_account_provisioning_migrates_only_matching_legacy_account(tmp_path, monkeypatch):
+    instance = product.Product(layout.Layout(data_dir=tmp_path / 'owned'))
+    instance.layout.ensure()
+    legacy = product.provision.TrialState(instance.layout.data_dir)
+    legacy.set('platform_account_id', '12345')
+    legacy.set('account_id', 'first-account')
+    legacy.set('adapter_instance_id', 'first-adapter')
+    monkeypatch.setattr(product.provision, 'Provisioner', lambda data, state_name:
+        SimpleNamespace(state=product.provision.TrialState(data, state_name=state_name)))
+    first = instance.account_provisioner('12345').state
+    second = instance.account_provisioner('67890').state
+    assert first.get('account_id') == 'first-account'
+    assert second.get('account_id') is None and second.get('adapter_instance_id') is None
+    assert first.path != second.path != legacy.path
+    second.set('account_id', 'second-account')
+    assert instance.account_provisioner('12345').state.get('account_id') == 'first-account'
+
+
+def test_saved_binding_is_not_reported_connected_without_ready_owned_adapter(tmp_path, monkeypatch):
+    instance = product.Product(layout.Layout(data_dir=tmp_path / 'owned'))
+    instance.layout.ensure()
+    instance.save({'plugins': [], 'qq': {'account_id': '12345'}})
+    monkeypatch.setattr(instance, 'adapter_process', lambda _: SimpleNamespace(
+        running=lambda: True, status=lambda: {'readiness': {'ready': False}}))
+    assert not instance.qq_connection()['connected']
+    monkeypatch.setattr(instance, 'adapter_process', lambda _: SimpleNamespace(
+        running=lambda: False, status=lambda: pytest.fail('must not probe a reused PID')))
+    assert instance.qq_connection()['code'] == 'adapter_stopped'
+
+
+def test_logout_persists_disabled_intent_before_adapter_failure(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save({'plugins': [], 'qq': {'account_id': '12345', 'enabled': True}})
+    def fail():
+        raise RuntimeError('adapter ownership changed')
+    monkeypatch.setattr(instance, 'adapter_process', lambda _: SimpleNamespace(stop=fail))
+    with pytest.raises(RuntimeError):
+        instance.logout_qq({})
+    assert instance.registry()['qq']['enabled'] is False
+
+
+def test_message_history_uses_only_bound_account_and_encodes_filters(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save({'plugins': [], 'qq': {'account_id': '12345', 'resource_id': 'bound-account'}})
+    monkeypatch.setattr(instance, 'qq_connection', lambda: {'connected': False})
+    requests = []
+    def request(method, path):
+        requests.append((method, path))
+        return {'items': [], 'next_cursor': '', 'retention_days': 7}
+    monkeypatch.setattr(instance, 'client', lambda: SimpleNamespace(request_authenticated=request))
+    result = instance.message_list({'account_id': 'foreign', 'conversation_id': 'a&b', 'cursor': 'x/y+'})
+    assert result['account_id'] == '12345' and result['connected'] is False
+    assert requests == [('GET', '/api/v1/accounts/bound-account/messages?direction=all&limit=50&conversation_id=a%26b&cursor=x%2Fy%2B')]
+    with pytest.raises(product.ProductError):
+        instance.message_list({'limit': True})
 
 
 def test_plugin_archive_rejects_traversal_and_symlink(tmp_path):

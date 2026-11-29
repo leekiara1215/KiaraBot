@@ -125,6 +125,15 @@ def test_self_empty_nonmessage_and_expired_are_ignored():
         assert not context.actions and not context.queries
 
 
+@pytest.mark.parametrize('text', ['/ai question', '/remind 5 hello', '/remind status task',
+                                  '/remind cancel task', '  /other command', '\t/ai', '/'])
+def test_slash_commands_are_left_to_their_own_plugins(text):
+    context = Context()
+    run(event(text=text), context)
+    assert context.queries == []
+    assert context.actions == []
+
+
 def test_query_delay_past_fixed_deadline_does_not_send():
     clock = [datetime.fromtimestamp(1700000010, timezone.utc)]
     context = Context(after_query=lambda: clock.__setitem__(
@@ -165,3 +174,58 @@ def test_utf8_limit_and_cq_remains_literal_plain_text():
     assert reply.plain_text.startswith('收到：[CQ:image,file=x]')
     assert len(reply.plain_text.encode('utf-8')) <= _module.MAX_REPLY_BYTES
     assert not reply.segments
+
+
+def test_platform_self_id_is_ignored_when_runtime_account_is_uuid():
+    async def scenario():
+        handler = _module.LocalReply(lambda: datetime.fromtimestamp(1700000010, timezone.utc))
+        configuration = plugins.PluginConfig()
+        configuration.values.update({'self_user_id': '456', 'prefix': '内测：'})
+        await handler.on_config(configuration, Context())
+        value = event()
+        value.source.account_id = '11111111-1111-4111-8111-111111111111'
+        value.message_received.conversation.account_id = value.source.account_id
+        own = Context()
+        await handler.on_event(value, own)
+        assert own.queries == [] and own.actions == []
+        value.message_received.sender_id = 'other-user'
+        other = Context()
+        await handler.on_event(value, other)
+        assert other.actions[0].send_message.message.plain_text == '内测：你好'
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('bad', [None, 42, True, [], {}, 'x' * 129, 'bad user'])
+def test_self_id_configuration_is_validated_atomically(bad):
+    async def scenario():
+        handler = _module.LocalReply(lambda: datetime.fromtimestamp(1700000010, timezone.utc))
+        configuration = plugins.PluginConfig()
+        configuration.values.update({'self_user_id': 'bot-user', 'prefix': '内测：'})
+        await handler.on_config(configuration, Context())
+        configuration.values.update({'self_user_id': bad, 'prefix': '错误前缀：'})
+        with pytest.raises(PluginError) as failure:
+            await handler.on_config(configuration, Context())
+        assert failure.value.code == common.INVALID_ARGUMENT
+        assert (handler._prefix, handler._self_user_id) == ('内测：', 'bot-user')
+    asyncio.run(scenario())
+
+
+def test_self_id_partial_update_preserves_prefix_and_can_clear_identity():
+    async def scenario():
+        handler = _module.LocalReply(lambda: datetime.fromtimestamp(1700000010, timezone.utc))
+        configuration = plugins.PluginConfig()
+        configuration.values.update({'prefix': '内测：'})
+        await handler.on_config(configuration, Context())
+        configuration = plugins.PluginConfig()
+        configuration.values.update({'self_user_id': '456'})
+        await handler.on_config(configuration, Context())
+        assert handler._prefix == '内测：'
+        ignored = Context()
+        await handler.on_event(event(), ignored)
+        assert not ignored.actions and not ignored.queries
+        configuration.values.update({'self_user_id': ''})
+        await handler.on_config(configuration, Context())
+        accepted = Context()
+        await handler.on_event(event(), accepted)
+        assert accepted.actions[0].send_message.message.plain_text == '内测：你好'
+    asyncio.run(scenario())

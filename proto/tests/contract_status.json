@@ -400,7 +400,11 @@
       "TaskChangesResponse": "not_implemented",
       "MessageMetadata": "not_implemented",
       "MessageMetadataChange": "not_implemented",
-      "MessageMetadataChangesResponse": "not_implemented"
+      "MessageMetadataChangesResponse": "not_implemented",
+      "RuntimeListMessageRecordsRequest": "not_implemented",
+      "RuntimeListMessageRecordsResponse": "not_implemented",
+      "MessageRecord": "not_implemented",
+      "MessageRecordSegment": "not_implemented"
     },
     "proto_fields": {
       "IdentityAuditFilter.scope": "implemented",
@@ -1853,7 +1857,37 @@
       "MessageMetadataChangesResponse.changes": "not_implemented",
       "MessageMetadataChangesResponse.next_cursor": "not_implemented",
       "MessageMetadataChangesResponse.has_more": "not_implemented",
-      "MessageMetadataChangesResponse.checked_at": "not_implemented"
+      "MessageMetadataChangesResponse.checked_at": "not_implemented",
+      "RuntimeListMessageRecordsRequest.context": "not_implemented",
+      "RuntimeListMessageRecordsRequest.account_scope": "not_implemented",
+      "RuntimeListMessageRecordsRequest.direction": "not_implemented",
+      "RuntimeListMessageRecordsRequest.status": "not_implemented",
+      "RuntimeListMessageRecordsRequest.conversation_id": "not_implemented",
+      "RuntimeListMessageRecordsRequest.page_size": "not_implemented",
+      "RuntimeListMessageRecordsRequest.cursor": "not_implemented",
+      "MessageRecordSegment.type": "not_implemented",
+      "MessageRecordSegment.text": "not_implemented",
+      "MessageRecordSegment.id": "not_implemented",
+      "MessageRecord.id": "not_implemented",
+      "MessageRecord.account_id": "not_implemented",
+      "MessageRecord.adapter_id": "not_implemented",
+      "MessageRecord.direction": "not_implemented",
+      "MessageRecord.occurred_at": "not_implemented",
+      "MessageRecord.recorded_at": "not_implemented",
+      "MessageRecord.conversation": "not_implemented",
+      "MessageRecord.sender_id": "not_implemented",
+      "MessageRecord.text": "not_implemented",
+      "MessageRecord.segments": "not_implemented",
+      "MessageRecord.status": "not_implemented",
+      "MessageRecord.execution_outcome": "not_implemented",
+      "MessageRecord.platform_message_id": "not_implemented",
+      "MessageRecord.event_id": "not_implemented",
+      "MessageRecord.action_id": "not_implemented",
+      "MessageRecord.error_code": "not_implemented",
+      "RuntimeListMessageRecordsResponse.items": "not_implemented",
+      "RuntimeListMessageRecordsResponse.next_cursor": "not_implemented",
+      "RuntimeListMessageRecordsResponse.retention_days": "not_implemented",
+      "MessageRecord.truncated": "not_implemented"
     },
     "event_payloads": {
       "EventEnvelope.message_received": "implemented",
@@ -2188,7 +2222,8 @@
       "operations.getAdapterBootstrapDelivery": "not_implemented",
       "operations.getPluginBootstrapDelivery": "not_implemented",
       "operations.reissueAdapterBootstrap": "not_implemented",
-      "operations.reissuePluginBootstrap": "not_implemented"
+      "operations.reissuePluginBootstrap": "not_implemented",
+      "operations.listMessageRecords": "implemented"
     },
     "semantic_rules": {
       "semantic.action.deadline_max_300s": "not_implemented",
@@ -6826,6 +6861,318 @@
     "semantic.observation.safe_change_projection": [
       "proto/kiarabot/v1/observations.proto",
       "proto/tests/observation_feed_contract_test.py"
+    ],
+    "RuntimeListMessageRecordsRequest": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsResponse": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecordSegment": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsRequest.context": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsRequest.account_scope": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsRequest.direction": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsRequest.status": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsRequest.conversation_id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsRequest.page_size": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsRequest.cursor": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecordSegment.type": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecordSegment.text": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecordSegment.id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.account_id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.adapter_id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.direction": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.occurred_at": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.recorded_at": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.conversation": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.sender_id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.text": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.segments": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.status": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.execution_outcome": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.platform_message_id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.event_id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.action_id": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "MessageRecord.error_code": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsResponse.items": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsResponse.next_cursor": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "RuntimeListMessageRecordsResponse.retention_days": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "operations.listMessageRecords": [
+      "control/api/src/target/owner_gateway/accounts.cpp",
+      "control/api/src/target/owner_clients.cpp",
+      "control/api/tests/owner_gateway_test.cpp",
+      "api/openapi.yaml"
+    ],
+    "MessageRecord.truncated": [
+      "core/src/application/target/message_history_application.cpp",
+      "core/src/runtime/platform/runtime_rpc.cpp",
+      "infrastructure/postgres/src/message_history.cpp",
+      "core/tests/architecture/message_history_application_test.cpp",
+      "infrastructure/postgres/tests/observation_feed_test.cpp",
+      "core/src/runtime/platform/message_history_rpc.cpp",
+      "core/tests/architecture/message_history_rpc_test.cpp"
     ]
   },
   "vocabulary": {
@@ -6933,7 +7280,8 @@
           "operations.reissuePluginBootstrap": "implemented",
           "operations.setInstanceDesiredState": "implemented",
           "operations.getInstanceConfiguration": "implemented",
-          "operations.updateInstanceConfiguration": "implemented"
+          "operations.updateInstanceConfiguration": "implemented",
+          "operations.listMessageRecords": "implemented"
         },
         "proto_messages": {
           "HostRegisterHostResponse": "implemented",
@@ -7183,7 +7531,11 @@
           "RuntimeUpdateConfigRequest": "implemented",
           "RuntimeUpdateConfigResponse": "implemented",
           "RuntimeGetResourceStateRequest": "implemented",
-          "RuntimeGetResourceStateResponse": "implemented"
+          "RuntimeGetResourceStateResponse": "implemented",
+          "RuntimeListMessageRecordsRequest": "implemented",
+          "RuntimeListMessageRecordsResponse": "implemented",
+          "MessageRecord": "implemented",
+          "MessageRecordSegment": "implemented"
         },
         "proto_fields": {
           "HostRegisterHostRequest.host": "implemented",
@@ -8164,7 +8516,37 @@
           "RuntimeUpdateConfigResponse.operation": "implemented",
           "RuntimeGetResourceStateRequest.context": "implemented",
           "RuntimeGetResourceStateRequest.resource": "implemented",
-          "RuntimeGetResourceStateResponse.state": "implemented"
+          "RuntimeGetResourceStateResponse.state": "implemented",
+          "RuntimeListMessageRecordsRequest.context": "implemented",
+          "RuntimeListMessageRecordsRequest.account_scope": "implemented",
+          "RuntimeListMessageRecordsRequest.direction": "implemented",
+          "RuntimeListMessageRecordsRequest.status": "implemented",
+          "RuntimeListMessageRecordsRequest.conversation_id": "implemented",
+          "RuntimeListMessageRecordsRequest.page_size": "implemented",
+          "RuntimeListMessageRecordsRequest.cursor": "implemented",
+          "MessageRecordSegment.type": "implemented",
+          "MessageRecordSegment.text": "implemented",
+          "MessageRecordSegment.id": "implemented",
+          "MessageRecord.id": "implemented",
+          "MessageRecord.account_id": "implemented",
+          "MessageRecord.adapter_id": "implemented",
+          "MessageRecord.direction": "implemented",
+          "MessageRecord.occurred_at": "implemented",
+          "MessageRecord.recorded_at": "implemented",
+          "MessageRecord.conversation": "implemented",
+          "MessageRecord.sender_id": "implemented",
+          "MessageRecord.text": "implemented",
+          "MessageRecord.segments": "implemented",
+          "MessageRecord.status": "implemented",
+          "MessageRecord.execution_outcome": "implemented",
+          "MessageRecord.platform_message_id": "implemented",
+          "MessageRecord.event_id": "implemented",
+          "MessageRecord.action_id": "implemented",
+          "MessageRecord.error_code": "implemented",
+          "RuntimeListMessageRecordsResponse.items": "implemented",
+          "RuntimeListMessageRecordsResponse.next_cursor": "implemented",
+          "RuntimeListMessageRecordsResponse.retention_days": "implemented",
+          "MessageRecord.truncated": "implemented"
         },
         "bridge_methods": {
           "AdapterBridge.Connect": "implemented",
@@ -17395,6 +17777,318 @@
           "control/api/src/target/owner_gateway/instances.cpp",
           "core/tests/architecture/runtime_resource_application_test.cpp",
           "scripts/desktop/tests/product_e2e.py"
+        ],
+        "proto_messages:RuntimeListMessageRecordsRequest": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_messages:RuntimeListMessageRecordsResponse": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_messages:MessageRecord": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_messages:MessageRecordSegment": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsRequest.context": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsRequest.account_scope": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsRequest.direction": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsRequest.status": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsRequest.conversation_id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsRequest.page_size": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsRequest.cursor": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecordSegment.type": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecordSegment.text": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecordSegment.id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.account_id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.adapter_id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.direction": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.occurred_at": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.recorded_at": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.conversation": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.sender_id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.text": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.segments": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.status": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.execution_outcome": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.platform_message_id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.event_id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.action_id": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:MessageRecord.error_code": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsResponse.items": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsResponse.next_cursor": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:RuntimeListMessageRecordsResponse.retention_days": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "operations:operations.listMessageRecords": [
+          "control/api/src/target/owner_gateway/accounts.cpp",
+          "control/api/src/target/owner_clients.cpp",
+          "control/api/tests/owner_gateway_test.cpp",
+          "api/openapi.yaml"
+        ],
+        "proto_fields:MessageRecord.truncated": [
+          "core/src/application/target/message_history_application.cpp",
+          "core/src/runtime/platform/runtime_rpc.cpp",
+          "infrastructure/postgres/src/message_history.cpp",
+          "core/tests/architecture/message_history_application_test.cpp",
+          "infrastructure/postgres/tests/observation_feed_test.cpp",
+          "core/src/runtime/platform/message_history_rpc.cpp",
+          "core/tests/architecture/message_history_rpc_test.cpp"
         ]
       }
     }

@@ -37,6 +37,33 @@ def wait_reply(fake, text, seconds=30):
     raise AssertionError('Expected OneBot response was not observed: ' + text)
 
 
+def check_history(p, message):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        page = p.message_list({'limit': 100})
+        received = [row for row in page['items'] if row['direction'] == 'received' and row['text'] == message]
+        sent = [row for row in page['items'] if row['direction'] == 'sent' and message in row['text']]
+        if received and any(row['status'] == 'succeeded' for row in sent):
+            break
+        time.sleep(.2)
+    else:
+        raise AssertionError('Persisted incoming/outgoing message records were not observed')
+    assert page['account_id'] == chain.FAKE_SELF_ID and page['connected']
+    assert page['retention_days'] == 7
+    assert received[0]['event_id'] and not received[0]['truncated']
+    successful = next(row for row in sent if row['status'] == 'succeeded')
+    assert successful['action_id'] and successful['execution_outcome'] == 'KNOWN_SUCCEEDED'
+    assert all('uri' not in segment for row in page['items'] for segment in row['segments'])
+    first = p.message_list({'limit': 1})
+    assert len(first['items']) == 1 and first['next_cursor']
+    second = p.message_list({'limit': 1, 'cursor': first['next_cursor']})
+    assert len(second['items']) == 1 and second['items'][0]['id'] != first['items'][0]['id']
+    filtered = p.message_list({'direction': 'sent', 'status': 'succeeded',
+                               'conversation_id': successful['conversation']['id']})
+    assert successful['id'] in {row['id'] for row in filtered['items']}
+    assert all(row['direction'] == 'sent' and row['status'] == 'succeeded' for row in filtered['items'])
+
+
 def run(data_dir, *, maintenance=True):
     p = product.Product(layout.Layout(data_dir=data_dir))
     try:
@@ -80,6 +107,8 @@ def _run(p, *, maintenance):
         message = '配置回滚验收-' + str(time.time_ns())
         fake.send_event(chain.message_event(int(time.time()), message))
         wait_reply(fake, '内测：' + message)
+        print('phase=message-history', flush=True)
+        check_history(p, message)
         if maintenance:
             print('phase=restart', flush=True)
             p.stop({})
@@ -112,7 +141,8 @@ def _run(p, *, maintenance):
         fake.send_event(chain.message_event(int(time.time()) + 3, message))
         wait_reply(fake, '收到：' + message)
         print(json.dumps({'ok': True, 'checks': ['managed_plugin', 'config_applied', 'config_rejected_rollback',
-            'adapter_action_reply', 'uninstall_reinstall'] + (['restart', 'repeated_stop', 'backup_restore', 'restored_bootstrap_query'] if maintenance else [])}))
+            'adapter_action_reply', 'message_history_received_sent', 'message_history_paging_filters',
+            'uninstall_reinstall'] + (['restart', 'repeated_stop', 'backup_restore', 'restored_bootstrap_query'] if maintenance else [])}))
     finally:
         p.stop({})
         fake.stop()

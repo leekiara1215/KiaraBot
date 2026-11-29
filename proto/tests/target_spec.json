@@ -2467,6 +2467,28 @@
       ],
       "exposure": "wire",
       "status_note": "2026-11-04 v1.2 approved declaration only; no producer/consumer implementation evidence"
+    },
+    {
+      "service": "RuntimeService",
+      "method": "ListMessageRecords",
+      "file": "runtime.proto",
+      "request": "RuntimeListMessageRecordsRequest",
+      "response": "RuntimeListMessageRecordsResponse",
+      "caller": "registered Control mTLS platform peer with current exact account delegation",
+      "permission": "message.read",
+      "risk": "online",
+      "mutating": false,
+      "idempotency": "none",
+      "deadline_ms": 2000,
+      "server_streaming": false,
+      "status": "implemented",
+      "max_deadline_ms": 5000,
+      "requires_idempotency_key": false,
+      "scope_kinds": [
+        "RESOURCE_ACCOUNT"
+      ],
+      "exposure": "wire",
+      "status_note": "2026-11-29 Runtime-owned scoped seven-day message history; no expansion of metadata-only WebSocket."
     }
   ],
   "bridges": [

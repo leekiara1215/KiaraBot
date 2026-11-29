@@ -79,10 +79,14 @@ try:
         config.ensure_endpoints(p.layout,reserved_ports=ports)
     if not p.status()['installed']: p.install({})
     stage('start');p.start({})
+    stage('default-reply');p.import_plugin({'builtin':'local-reply'})
     stage('model-config')
     model=p.model_config({'name':'beta-local-model','base_url':'http://127.0.0.1:%d/v1'%server.server_port,'model':'fixture-model','api_key':'local-fixture-key'})
     assert model['configured'];assert not seen
+    assert model['reply_mode']['mode']=='ai' and model['reply_mode']['ready']
+    assert all(row['desired']=='DESIRED_STOPPED' for row in p.registry()['plugins'] if row['plugin_type_id']=='local-reply')
     report['checks'].append('model_configuration_without_provider_call')
+    report['checks'].append('ai_takeover_disables_fixed_reply')
     stage('import-ai');ai=p.import_plugin({'builtin':'ai-reply'})
     stage('import-reminder');rem=p.import_plugin({'builtin':'reminder'})
     token=p.layout.secret('fixture-onebot-token');layout.write_private_file(token,'local-onebot-fixture')
@@ -96,13 +100,14 @@ try:
     mid=int(time.time())
     try:
         stage('ai-message')
-        event=chain.message_event(mid,'/ai local integration check')
+        event=chain.message_event(mid,'ordinary text integration check')
         assert fake.send_event(event)>0, 'event_not_sent_to_onebot_socket'
         wait_reply(fake,'AI_LOCAL_SUCCESS')
         assert len(seen)==1
         assert fake.send_event(event)>0, 'duplicate_event_not_sent'
         time.sleep(2);assert len(seen)==1
-        report['checks'].extend(['real_model_provider_call','ai_reply_action','duplicate_event_no_second_provider_call'])
+        assert len(fake.action_calls())==1
+        report['checks'].extend(['real_model_provider_call','ai_plain_text_reply_action','no_duplicate_fixed_reply','duplicate_event_no_second_provider_call'])
     except Exception as error:
         report['feature_errors']['ai']=failure_code(error)
         stage('ai-failed')

@@ -162,6 +162,30 @@ def test_waiting_for_login_is_success_not_online(manager,monkeypatch):
     assert result['login']['online'] is False
 
 
+def test_logout_restarts_into_qr_without_deleting_account_data(manager, monkeypatch):
+    manager._prepare()
+    saved = manager.qq_data / 'saved-session'
+    saved.write_text('retained')
+    calls = []
+    monkeypatch.setattr(manager, 'stop', lambda: calls.append('stop'))
+    def start():
+        calls.append('start')
+        return {'state': 'awaiting_login', 'login': {'online': False}}
+    monkeypatch.setattr(manager, 'start', start)
+    assert manager.logout()['state'] == 'awaiting_login'
+    assert calls == ['stop', 'start'] and saved.read_text() == 'retained'
+
+
+def test_logout_refuses_unexpected_automatic_relogin(manager, monkeypatch):
+    stopped = []
+    monkeypatch.setattr(manager, 'stop', lambda: stopped.append(True))
+    monkeypatch.setattr(manager, 'start', lambda: {'login': {'online': True}})
+    with pytest.raises(qq.NativeQQError) as error:
+        manager.logout()
+    assert error.value.code == 'qq_logout_incomplete'
+    assert len(stopped) == 2
+
+
 def test_status_does_not_leak_webui_error_or_qrcode(manager,monkeypatch):
     manager._prepare()
     manager._write_config()

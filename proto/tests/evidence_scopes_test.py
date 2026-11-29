@@ -1298,6 +1298,21 @@ class ScopeTest(unittest.TestCase):
         expected.update(('enum_values', 'ConfigApplyState.CONFIG_APPLY_' + state) for state in (
             'PENDING', 'APPLIED', 'REJECTED',
         ))
+        # Native beta: exact-account, online message.read history is separate from the
+        # metadata-only message stream and returns only the explicit safe display projection.
+        for message, fields in (
+            ('RuntimeListMessageRecordsRequest', ('context', 'account_scope', 'direction', 'status',
+                                                   'conversation_id', 'page_size', 'cursor')),
+            ('RuntimeListMessageRecordsResponse', ('items', 'next_cursor', 'retention_days')),
+            ('MessageRecordSegment', ('type', 'text', 'id')),
+            ('MessageRecord', ('id', 'account_id', 'adapter_id', 'direction', 'occurred_at',
+                               'recorded_at', 'conversation', 'sender_id', 'text', 'segments',
+                               'status', 'execution_outcome', 'platform_message_id', 'event_id',
+                               'action_id', 'error_code', 'truncated')),
+        ):
+            expected.add(('proto_messages', message))
+            expected.update(('proto_fields', message + '.' + field) for field in fields)
+        expected.add(('operations', 'operations.listMessageRecords'))
         self.assertEqual(available, expected)
         self.assertEqual(effective_status(registry, 'reference', 'action_payloads', 'ActionEnvelope.send_message'), 'implemented')
         self.assertEqual(effective_status(registry, 'target', 'action_payloads', 'ActionEnvelope.send_message'), 'implemented')

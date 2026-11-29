@@ -131,3 +131,22 @@
 HostCommandOutbox.latest_stop 按 host、instance、execution_generation 读取最新 StopExecution
 持久记录，不从进程缺席或超时推断停止。Runtime 在同一 UoW 中核验已持久成功回执后才能推进
 新执行代次。PostgreSQL 复用现有 host_commands 表与回执列，不新增业务表或外层 SQL 入口。
+
+## 2026-11 Runtime 消息记录只读投影
+
+`infrastructure/postgres/src/message_history.cpp` 实现 Core 声明的
+`RuntimeUnitOfWork::list_message_records`：在 Runtime 的只读 snapshot UoW 内联合既有
+`events` 和 `actions`，仅选择消息接收事件与发送 Action，不另建正文表、不复制用户数据、不修改
+schema/version/descriptor。事件账号与会话使用现有 `conversation_key_text` 的长度前缀编码，
+以字面 `starts_with` 匹配，平台 ID 中的 `%`/`_` 不具通配意义；Action 使用明确的 `account_id`。
+账号、方向、状态、会话及数据库 UTC 裁定的最近七天窗口均先于 LIMIT 应用。
+
+排序键为纳秒 `recorded_at` 与 `id COLLATE "C"` 倒序，延续页严格小于上一页尾键；新插入不会
+把已读记录再次推到后续页。读取最多 101 条，其中一条供应用层判断继续页。查询不依赖十分钟
+消息元数据 journal，不改变事件/Action 收据的至少七天终态保留与清理规则。读取只投影持久事实，
+不重发消息、不把已派发或 UNKNOWN 解释为成功；统一 Envelope 的安全展示解码在 Runtime
+协议边界完成，数据库适配器不解析 OneBot 对象。错误保持端口 Failure，不返回伪造空页。
+
+真实 PG 测试复用 `infrastructure/postgres/tests/observation_feed_test.cpp` 的一次性隔离库，
+验证账号/会话隔离、通配字符字面匹配、同时间分页、最近七天窗口及发出状态；验收目标为
+`ws12_observation_feed_journal`。

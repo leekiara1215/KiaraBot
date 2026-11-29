@@ -35,6 +35,8 @@ const ACTIONS: &[&str] = &[
     "qq-status",
     "qq-connect",
     "qq-login-view",
+    "qq-logout",
+    "message-list",
 ];
 
 pub struct Options {
@@ -396,6 +398,8 @@ mod tests {
         }
         assert!(action_allowed("plugin-import"));
         assert!(action_allowed("trust-ca"));
+        assert!(action_allowed("qq-logout"));
+        assert!(action_allowed("message-list"));
     }
 
     #[test]

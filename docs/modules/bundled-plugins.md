@@ -5,7 +5,7 @@
 `plugins/local-reply`、`plugins/ai-reply`、`plugins/reminder` 是可替换的进程外插件，
 由产品安装入口导入并交给 Plugin Host 管理。它们只使用 Python SDK；账号绑定、事件分发、
 权限、模型凭据和任务调度分别留在所属服务，插件不访问 OneBot、数据库或模型供应商 HTTP。
-本轮允许修改 AI/Reminder 插件、其测试与本文；产品部署修复由启动器模块负责。
+本轮允许修改 Local/AI/Reminder 插件、其测试与本文；产品部署修复由启动器模块负责。
 
 契约唯一来源仍是 `proto/`，本轮不改变协议。SDK 行为见
 [Plugin SDK](plugin-sdk.md)，模型与任务所有权分别见[Model](model.md)、
@@ -14,8 +14,23 @@
 
 ## 命令与行为
 
-- 固定回复：收到文本后回复已配置的前缀和原文，用于先验证消息闭环。
+- 固定回复：收到文本后回复已配置的 `prefix` 和原文，用于先验证消息闭环。
+  仅处理普通非空文本；忽略前导空白后以 `/` 开头的所有命令，把 `/ai`、`/remind` 等留给
+  对应插件，避免固定验收回复与命令回复重复。
+  可选 `self_user_id`（默认空字符串）为当前平台机器人用户标识，消息 sender 与其一致时
+  在 Action 查询/提交前忽略，避免 Runtime 账号 UUID 与平台 QQ 号不同而回复自己。
+  `prefix` 为最多 256 UTF-8 字节的字符串；`self_user_id` 为最多 128 字符且无空白的字符串。
+  配置先整体验证再应用，省略字段保持旧值，非法字段返回 `INVALID_ARGUMENT` 并保留全部旧配置。
 - AI 回复：`/ai <问题>` 通过模型网关请求非流式回答；配置键 `model` 指定 Model 资源 UUID，产品保存模型时自动下发；插件独立使用时需显式设置。
+  新增 `auto_reply` 布尔配置，默认 `false` 保持命令模式；设置 `true` 后也处理普通非空文本，
+  两种模式均保留显式 `/ai`。去掉首尾空白后以 `/` 开头的其他命令（包括 `/remind`）均跳过，
+  空 `/ai`、非 message_received、非私聊/群聊均不调用模型或存储。
+  可选 `self_user_id` 与固定回复同义；包括 `/ai` 在内的自身消息在存储/计费前忽略。
+  `auto_reply` 只接受真正的布尔值，字符串 `"true"`/`"false"` 和数字 0/1 均拒绝；模型、模式和
+  自身标识原子应用，缺省字段保持当前值。无效配置返回 `INVALID_ARGUMENT` 并完整保留旧快照。
+  桌面模式管理负责只启动一个普通消息回复插件；AI 插件不越界启停固定回复插件。
+  平台 self id 不在统一事件 SourceRef 中，桌面连接时须为两个插件下发实际 QQ 号，不能只传
+  Runtime ACCOUNT UUID；插件保留 sender==source.account_id 的兼容防护，但它不能代替平台标识。
   未配置沿用示例占位值 `default`（不可用于生产调用），空值或超过 128 字符会拒绝并保留旧配置。处理前在插件命名
   空间记录事件；调用结果未知时保留未完成记录，不自动重复调用供应商。模型配置保存本身
   不调用供应商；真实使用需配置对应模型和授权。
@@ -42,11 +57,22 @@ PYTHONPATH="$PWD/sdk/python/src:$PWD/sdk/python/build/generated:$PWD/plugins/rem
 到期 Action、配置与无关事件，以及真实无消息目标的 TimerTrigger 和非法 payload 拒绝。真实 Core/SDK/Host 与本地模拟供应商/OneBot 的集成验收
 结果随本次交付记录；真实 QQ 扫码收发和外部供应商收费调用由用户验收。
 
-AI 测试位于 `plugins/ai-reply/tests`，在上述 `PYTHONPATH` 增加
-`$PWD/plugins/ai-reply` 后执行。4 项通过：模型标识下发、重复事件复用已保存回答、
-未知调用结果不重复请求、拒绝配置保持旧值与无关事件。
+2026-11-29 普通文本 AI 回复增量：AI 32 项、Local 32 项、Reminder 8 项，共 72 项通过。
+AI 覆盖默认命令模式、私聊/群聊普通文本、显式命令、跳过提醒/其他命令、自身消息、布尔类型、
+原子配置拒绝、禁用自动回复、重复事件复用及未知调用结果不重试；Local 新增平台 self id 与
+Runtime UUID 不同、配置原子拒绝、部分更新保留前缀、清除 self id 及跳过斜杠命令的测试。运行命令：
 
-完整 SDK 与随附插件组合验证：222 项通过、23 项跳过。跳过项是测试中原有的 reference
+```sh
+PYTHONPATH="$PWD/sdk/python/src:$PWD/sdk/python/build/generated:$PWD/plugins/ai-reply" \
+  sdk/python/.venv/bin/python -m pytest -q -c sdk/python/pyproject.toml \
+  plugins/ai-reply/tests plugins/local-reply/tests plugins/reminder/tests
+```
+
+本增量仅改变随附插件配置和选择消息的行为；`proto/`、SDK、OpenAPI 与消息分发责任未改变，
+无需变更其契约文档。边界检查 `python3 scripts/quality/check-boundaries.py` 通过。
+上述插件测试使用协议消息和 SDK context 替身，不等于真实 QQ、付费模型或产品模式切换验收。
+
+此前完整 SDK 与随附插件组合验证：222 项通过、23 项跳过。跳过项是测试中原有的 reference
 闭环/Model 延后项；它们不计作已验证。
 本轮真实生产链路另用隔离实例执行，不能用上述跳过项替代结果。
 

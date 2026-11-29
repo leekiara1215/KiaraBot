@@ -405,6 +405,62 @@ message RuntimeCancelActionResponse {
   ExecutionOutcome execution_outcome = 2;
 }
 
+// Authenticated local history over Runtime's accepted incoming events and outgoing send actions.
+// Exact ACCOUNT/message.read only; this does not alter the metadata-only messages WebSocket.
+// CONTRACT_STATUS: not_implemented - reference surface; target history is implemented.
+message RuntimeListMessageRecordsRequest {
+  RequestContext context = 1;
+  ResourceScope account_scope = 2;
+  // all (or empty), received, sent; sent describes a send attempt, not delivery success.
+  string direction = 3;
+  // Empty/all or received, accepted, dispatched, succeeded, failed, expired, cancelled, unknown.
+  string status = 4;
+  string conversation_id = 5;
+  // 1..100; zero selects 50. Cursor is opaque and bound to account and filters.
+  uint32 page_size = 6;
+  string cursor = 7;
+}
+
+// Safe display segment. No remote URI or platform metadata is returned or fetched.
+// CONTRACT_STATUS: not_implemented - reference surface; target history is implemented.
+message MessageRecordSegment {
+  string type = 1;
+  string text = 2;
+  string id = 3;
+}
+
+// CONTRACT_STATUS: not_implemented - reference surface; target history is implemented.
+message MessageRecord {
+  string id = 1;
+  string account_id = 2;
+  string adapter_id = 3;
+  string direction = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+  google.protobuf.Timestamp recorded_at = 6;
+  ConversationRef conversation = 7;
+  string sender_id = 8;
+  string text = 9;
+  repeated MessageRecordSegment segments = 10;
+  string status = 11;
+  // Empty for received; NOT_STARTED, UNKNOWN, KNOWN_SUCCEEDED, KNOWN_FAILED for send actions.
+  string execution_outcome = 12;
+  string platform_message_id = 13;
+  string event_id = 14;
+  string action_id = 15;
+  // Stable ErrorCode name only; no raw upstream diagnostic or credential-bearing payload.
+  string error_code = 16;
+  // Display content is bounded to 32 KiB / 128 segments; persisted source remains intact.
+  bool truncated = 17;
+}
+
+// CONTRACT_STATUS: not_implemented - reference surface; target history is implemented.
+message RuntimeListMessageRecordsResponse {
+  repeated MessageRecord items = 1;
+  string next_cursor = 2;
+  // Query window is the most recent seven days, independent of terminal receipt retention.
+  uint32 retention_days = 3;
+}
+
 // CONTRACT_STATUS: not_implemented - P01 target declaration, no producer.
 message RuntimeListActionMetadataRequest {
   RequestContext context = 1;
@@ -1556,6 +1612,14 @@ service RuntimeService {
     option (requires_idempotency) = false;
     option (default_deadline_ms) = 500;
     option (max_deadline_ms) = 500;
+    option (requires_online_authorization) = true;
+  }
+  rpc ListMessageRecords(RuntimeListMessageRecordsRequest) returns (RuntimeListMessageRecordsResponse) {
+    option (required_permission) = PERMISSION_MESSAGE_READ;
+    option (scope_kinds) = RESOURCE_ACCOUNT;
+    option (requires_idempotency) = false;
+    option (default_deadline_ms) = 2000;
+    option (max_deadline_ms) = 5000;
     option (requires_online_authorization) = true;
   }
   rpc SetHostAdmissionGate(RuntimeSetHostAdmissionGateRequest) returns (RuntimeSetHostAdmissionGateResponse) {

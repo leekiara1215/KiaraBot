@@ -141,3 +141,43 @@ INSTANCE 精确资源。Control 的通用 HTTP GET 路由仍未实现，桌面�
 短期父委托配置路径可包含一个 `{instance_id}` 占位符；Runtime 仅以当前上下文的标准 UUID
 替换，继续用无符号链接、0600、签名、权限、过期与 installation 绑定检查。模板不改变任何
 授权范围，允许不同插件实例各自使用独立 task/model 父委托文件。
+
+## 2026-11 本机消息记录查询
+
+`RuntimeService.ListMessageRecords` 是独立的、受鉴权的正文查询入口。调用方必须为已注册
+Control mTLS peer，委托必须含一个精确 `RESOURCE_ACCOUNT` 的 `message.read`；每页都经
+Identity 当前在线授权，撤销、过期、依赖不可用均失败关闭。默认管理员角色不因此获得正文权限。
+应用层为 `MessageHistoryApplication`，只经 `RuntimeUnitOfWork::list_message_records` 查询
+Runtime 私有数据；Control、桌面宿主、面板不读取数据库或 NapCat 日志。
+
+范围为 Core 已持久接收的 `MessageReceived` 与已受理 `SendMessage` Action，按接收/受理
+`recorded_at` 查询最近七天；未接入期间的 QQ 历史、QQ 客户端绕过 Core 发出的消息不回填。
+七天是本查询窗口，原事件/Action 终态收据至少七天的保留规则不变，不承诺恰好七天删除。
+入站消息即使没有插件投递目标也可查看，记录的 `received` 不表示插件已处理或已回复。
+
+请求支持 `all/received/sent` 方向、状态、精确会话 ID、1–100 条页大小（默认 50）。排序为
+`recorded_at DESC, id DESC`，纳秒时间与稳定记录 ID 共同构成 keyset；游标绑定账号、方向、
+状态、会话，变更任一筛选须从首页开始。账号/筛选在数据库 LIMIT 前执行，应用额外读取一条
+判断是否存在下一页。每页是当前一致只读快照，跨页不冻结状态；刷新首页获取新增记录和发送
+状态变化。无记录返回成功空页；无权限、无连接/依赖、无能力、非法游标分别保留稳定错误语义，
+不得伪装为空列表。
+
+发送方向表示发送记录。`accepted` 尚未派发；`dispatched` 已派发且 `execution_outcome=UNKNOWN`；
+`succeeded` 仅来源于已保存的成功结果；`failed/expired/cancelled` 保留其事实；已过期但可能
+执行过的 Action 显示 `unknown`，不得显示已送达。`platform_message_id` 仅在实际记录提供时返回。
+正文投影只解析统一 Event/Action Envelope，输出文本/安全段描述，不返回媒体 URI、平台 metadata
+或原始上游错误文本。展示内容最多 32 KiB、128 段，按 UTF-8 边界截断并显式返回 `truncated=true`，
+段 ID 另有 8 KiB 总预算，原持久 Envelope 不改写。页面按 JSON 最坏转义估算控制在约 512 KiB，提前结束时游标指向最后
+实际返回记录，不跳过剩余记录。
+
+现有 `ListMessageMetadataChanges` / `/ws/messages` 仍只提供入站元数据；本查询不扩展其正文、
+发出事件或重放能力。面板通过 REST 定时刷新并合并稳定 ID；没有新增跨服务正文日志、诊断导出
+或插件旁路。协议唯一来源为 `proto/kiarabot/v1/runtime.proto`；HTTP 表达见 `api/openapi.yaml`。
+
+验证：`message_history_application` 覆盖精确授权/撤销/账号隔离/游标绑定/尾页语义；
+`ws12_observation_feed_journal` 的真实一次性 PG 夹具同时覆盖双向历史、同时间分页、七天窗口、
+字面会话筛选和 UNKNOWN 发送状态。测试不连接用户数据库。
+
+`message_history_rpc` 单元测试验证真实统一 Envelope 解码、媒体 URI/metadata 剥离、错误时不返回
+部分正文、来源/会话账号一致性、UTF-8 截断、首条与整页 JSON 预算，以及预算缩短页面后的
+游标逐页续读不跳项；出站未知状态与空 sender 也明确验证。

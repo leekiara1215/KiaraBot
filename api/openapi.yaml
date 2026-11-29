@@ -2318,6 +2318,60 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/TargetRuntimeListActionMetadataResponse"
+  /accounts/{account_id}/messages:
+    get:
+      operationId: listMessageRecords
+      summary: Read account message records
+      x-contract-status: implemented
+      x-owner-service: runtime
+      x-owner-rpc: RuntimeService.ListMessageRecords
+      x-permission: message.read
+      x-mutating: false
+      description: >-
+        Requires an explicit message.read grant on exactly the path ACCOUNT; default roles do not
+        grant access. Runtime owns the newest-first seven-day history, filters and opaque cursor.
+        Cursor is bound to the account and filters; reusing it across scopes or changing filters
+        is INVALID_ARGUMENT. Unknown or duplicate query parameters and nonempty GET bodies are
+        rejected. Sent records represent accepted send attempts, not proof of delivery. Only
+        succeeded with KNOWN_SUCCEEDED is a confirmed platform success; accepted, dispatched
+        and unknown must never be displayed as delivered. Safe text and segment identifiers are
+        returned without platform metadata or remote media URLs. Content is not copied to logs
+        or the existing metadata-only WebSocket. Errors never include message content.
+      parameters:
+        - name: account_id
+          in: path
+          required: true
+          schema: {type: string, format: uuid, pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+        - name: direction
+          in: query
+          schema: {type: string, enum: [all, received, sent], default: all}
+        - name: status
+          in: query
+          schema: {type: string, enum: [all, received, accepted, dispatched, succeeded, failed, expired, cancelled, unknown], default: all}
+        - name: conversation_id
+          in: query
+          schema: {type: string, minLength: 1, maxLength: 256}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+        - name: cursor
+          in: query
+          schema: {type: string, maxLength: 4096}
+      responses:
+        '200':
+          description: Authorized message history page; no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MessageRecordPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '405': {description: Method not allowed}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/Internal'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+        '504': {$ref: '#/components/responses/Timeout'}
   /accounts/{accountId}/action-policy:
     get:
       operationId: getActionPolicy
@@ -3998,6 +4052,55 @@ components:
       description: Query timed out (TIMEOUT); action outcome may remain unknown
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
   schemas:
+    MessageRecordPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, retention_days]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/MessageRecord'}
+        next_cursor: {type: string, description: Empty when there are no more records}
+        retention_days: {type: integer, enum: [7]}
+    MessageRecord:
+      type: object
+      additionalProperties: false
+      required: [id, account_id, adapter_id, direction, occurred_at, recorded_at, conversation, sender_id, text, truncated, segments, status, execution_outcome, platform_message_id, event_id, action_id, error_code]
+      properties:
+        id: {type: string}
+        account_id: {type: string, format: uuid}
+        adapter_id: {type: string}
+        direction: {type: string, enum: [received, sent]}
+        occurred_at: {type: string, format: date-time}
+        recorded_at: {type: string, format: date-time}
+        conversation:
+          type: object
+          additionalProperties: false
+          required: [id, type]
+          properties:
+            id: {type: string}
+            type: {type: string, enum: [TYPE_UNSPECIFIED, PRIVATE, GROUP, CHANNEL]}
+        sender_id: {type: string}
+        text: {type: string, description: 'Plain display text; render as text, never HTML'}
+        truncated: {type: boolean, description: Runtime shortened display content to its bounded page or record budget; original durable receipt remains unchanged}
+        segments:
+          type: array
+          maxItems: 128
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, text, id]
+            properties:
+              type: {type: string, description: 'MessageSegment protobuf enum name, for example TEXT, IMAGE, MENTION or REPLY'}
+              text: {type: string}
+              id: {type: string}
+        status: {type: string, enum: [received, accepted, dispatched, succeeded, failed, expired, cancelled, unknown]}
+        execution_outcome: {type: string, enum: ['', NOT_STARTED, UNKNOWN, KNOWN_SUCCEEDED, KNOWN_FAILED]}
+        platform_message_id: {type: string}
+        event_id: {type: string}
+        action_id: {type: string}
+        error_code: {type: string, description: Stable ErrorCode name or empty; never raw upstream details}
     TargetHostScope:
       type: object
       additionalProperties: false

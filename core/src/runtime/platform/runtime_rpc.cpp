@@ -18,6 +18,7 @@
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 
+#include "kiarabot/core/runtime/platform/message_history_rpc.hpp"
 #include "kiarabot/core/runtime/platform/observation_feed_rpc.hpp"
 #include "kiarabot/core/runtime/platform/operation_observation_rpc.hpp"
 #include "kiarabot/core/runtime/platform/peer_certificate.hpp"
@@ -2236,6 +2237,48 @@ public:
     if (!timer_acceptance_wire(std::get<t::TimerTriggerAcceptance>(accepted),
                                response->mutable_receipt())) {
       return error_status(internal_failure(), context.request, context.trace);
+    }
+    return grpc::Status::OK;
+  }
+
+  grpc::Status ListMessageRecords(grpc::ServerContext* transport,
+                                  const v1::RuntimeListMessageRecordsRequest* request,
+                                  v1::RuntimeListMessageRecordsResponse* response) override {
+    auto prepared =
+        prepare(*transport, request->context(), "kiarabot.v1.RuntimeService/ListMessageRecords",
+                *request, false, options_);
+    if (const auto* rejected = std::get_if<t::Failure>(&prepared)) {
+      return error_status(*rejected, request->context().request_id(),
+                          request->context().trace_id());
+    }
+    auto& context = std::get<Prepared>(prepared);
+    if (!options_.message_history) {
+      return fail(context, failure(t::ErrorCode::CapabilityNotSupported));
+    }
+    const auto& scope = request->account_scope();
+    if (scope.resources_size() != 1 || scope.resources(0).kind() != v1::RESOURCE_ACCOUNT) {
+      return fail(context, failure(t::ErrorCode::InvalidArgument, t::Recovery::CorrectInput));
+    }
+    t::MessageHistoryCommand command;
+    command.context = context.command;
+    command.context.deadline = std::min(command.context.deadline, now() + std::chrono::seconds{5});
+    command.query.account_id.value = scope.resources(0).id();
+    command.query.direction = request->direction().empty() ? "all" : request->direction();
+    command.query.status = request->status().empty() ? "all" : request->status();
+    command.query.conversation_id = request->conversation_id();
+    command.query.limit = request->page_size() == 0 ? 50 : request->page_size();
+    command.cursor = request->cursor();
+    auto found = options_.message_history->list(command);
+    if (const auto* rejected = std::get_if<t::Failure>(&found)) {
+      return fail(context, *rejected);
+    }
+    const auto encoded = encode_message_history_page(
+        command.query, std::get<t::MessageHistoryPage>(found), *response);
+    if (const auto* rejected = std::get_if<t::Failure>(&encoded)) {
+      return fail(context, *rejected);
+    }
+    if (transport->IsCancelled() || now() >= context.command.deadline) {
+      return fail(context, failure(t::ErrorCode::Timeout, t::Recovery::Backoff));
     }
     return grpc::Status::OK;
   }

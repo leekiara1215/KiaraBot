@@ -9,20 +9,45 @@ from kiarabot_sdk import Plugin, PluginError
 class AiReply(Plugin):
     def __init__(self):
         self.model = 'default'
+        self.auto_reply = False
+        self.self_user_id = ''
 
     async def on_config(self, config, context):
-        if 'model' in config.values:
-            model = config.values['model']
-            if not model or len(model) > 128:
-                raise PluginError(common.INVALID_ARGUMENT)
-            self.model = model
+        model = config.values['model'] if 'model' in config.values else self.model
+        auto_reply = (config.values['auto_reply'] if 'auto_reply' in config.values
+                      else self.auto_reply)
+        self_user_id = (config.values['self_user_id'] if 'self_user_id' in config.values
+                        else self.self_user_id)
+        if (not isinstance(model, str) or not model or len(model) > 128 or
+                not isinstance(auto_reply, bool) or not isinstance(self_user_id, str) or
+                len(self_user_id) > 128 or any(character.isspace() for character in self_user_id)):
+            raise PluginError(common.INVALID_ARGUMENT)
+        # Apply a validated snapshot together: a rejected mode never changes the model or self id.
+        self.model, self.auto_reply, self.self_user_id = model, auto_reply, self_user_id
 
     async def on_event(self, event, context):
         if not event.HasField('message_received'):
             return
-        text = event.message_received.message.plain_text
-        if not text.startswith('/ai ') or not text[4:].strip():
+        message = event.message_received
+        if (message.sender_id and message.sender_id in
+                (self.self_user_id, event.source.account_id)):
             return
+        if message.conversation.type not in (common.ConversationRef.PRIVATE,
+                                              common.ConversationRef.GROUP):
+            return
+        text = message.message.plain_text.strip()
+        if not text:
+            return
+        command = text.split(maxsplit=1)
+        if command[0] == '/ai':
+            if len(command) != 2:
+                return
+            prompt = command[1]
+        elif not self.auto_reply or text.startswith('/'):
+            # Leave other plugins' slash commands alone, including reminder management.
+            return
+        else:
+            prompt = text
         key = 'ai-' + hashlib.sha256(event.event_id.encode()).hexdigest()
         try:
             saved = await context.storage_get(key)
@@ -30,7 +55,7 @@ class AiReply(Plugin):
             if error.code != common.NOT_FOUND:
                 raise
             await context.storage_set(key, b'', key + '-start')
-            response = await context.model_chat(self.model, [{'role': 'user', 'text': text[4:]}], timeout=30)
+            response = await context.model_chat(self.model, [{'role': 'user', 'text': prompt}], timeout=30)
             saved = response.text.encode()
             if not saved:
                 return

@@ -5,6 +5,7 @@
 
 #include <grpcpp/grpcpp.h>
 
+#include "kiarabot/core/application/target/message_history_application.hpp"
 #include "kiarabot/core/application/target/observation_feed_application.hpp"
 #include "kiarabot/core/application/target/operation_observation_application.hpp"
 #include "kiarabot/core/application/target/runtime_action_application.hpp"
@@ -60,6 +61,7 @@ struct RuntimeRpcOptions {
   // CAPABILITY_NOT_SUPPORTED instead of an accidental projector.
   target::ObservationFeedApplication* log_changes = nullptr;
   target::ObservationFeedApplication* message_changes = nullptr;
+  target::MessageHistoryApplication* message_history = nullptr;
   // BOOT-02 typed controlled bootstrap delivery. Null keeps the five delivery methods at
   // CAPABILITY_NOT_SUPPORTED instead of an accidental handler.
   target::RuntimeBootstrapDeliveryApplication* bootstrap = nullptr;

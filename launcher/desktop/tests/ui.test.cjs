@@ -8,8 +8,10 @@ const html = fs.readFileSync(path.join(root,'ui/index.html'),'utf8').replace(/<s
 const script = fs.readFileSync(path.join(root,'ui/app.js'),'utf8');
 const tick = () => new Promise(resolve => setTimeout(resolve,30));
 function setup(status={installed:false,running:false,phase:'not_installed',services:{},plugins:[]},override={}) {
-  const dom=new JSDOM(html,{runScripts:'outside-only',url:'http://tauri.localhost'});
+  const dom=new JSDOM(html,{runScripts:'outside-only',pretendToBeVisual:true,url:'http://tauri.localhost'});
   const calls=[];
+  const intervals=[];
+  dom.window.setInterval=(callback,delay)=>{intervals.push({callback,delay});return intervals.length;};
   dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   dom.window.HTMLDialogElement.prototype.close=function(){this.open=false;};
   dom.window.__TAURI__={core:{invoke:async(command,args={})=>{
@@ -24,7 +26,7 @@ function setup(status={installed:false,running:false,phase:'not_installed',servi
     return {ok:true,code:'ok',data:{}};
   }},event:{listen:async()=>{}}};
   dom.window.eval(script);
-  return {dom,calls,document:dom.window.document};
+  return {dom,calls,intervals,document:dom.window.document};
 }
 
 test('uninstalled UI reports actual state and provides password setup',async()=>{
@@ -70,4 +72,100 @@ test('doctor renders actual backend check identifiers and failed results',async(
 test('failed stop prevents a backup mutation',async()=>{
   const {dom,document,calls}=setup(undefined,{stop:async()=>({ok:false,code:'stop_incomplete',data:{}})});
   try{await tick();document.querySelector('[data-page="backup"]').click();await tick();document.querySelector('[data-action="backup"]').click();document.querySelector('#confirm-backup').click();await tick();assert.ok(!calls.some(call=>call.args.action==='backup'));assert.match(document.querySelector('#feedback').textContent,/stop_incomplete/);}finally{dom.window.close();}
+});
+
+const readyStatus={installed:true,running:true,phase:'complete',services:{},plugins:[],qq:{account_id:'11111'},qq_connection:{connected:false,account_id:'11111',readiness:'not_ready'}};
+const item=(id,status='received',extra={})=>({id,account_id:'22222',direction:status==='received'?'received':'sent',status,occurred_at:'2026-11-29T02:03:04Z',conversation:{id:'private-33333',type:'private'},text:'test '+id,segments:[],...extra});
+const ok=data=>({ok:true,code:'ok',data});
+
+test('QQ distinguishes saved binding, logged-in identity and actual connection while connecting once',async()=>{
+  const {dom,document,calls}=setup(readyStatus,{'qq-status':async()=>ok({state:'online',login:{online:true,self_id:'22222',nickname:'<img src=x onerror=alert(1)>'}})});
+  try{await tick();assert.match(document.querySelector('#content').textContent,/已登录 22222 · 未连接/);document.querySelector('[data-page="qq"]').click();await tick();const account=document.querySelector('#qq-account-status');assert.match(account.textContent,/已登录 · QQ 22222/);assert.match(account.textContent,/保存的绑定：QQ 11111/);assert.match(account.textContent,/适配器未连接/);assert.equal(account.querySelector('img'),null);assert.equal(account.querySelector('[data-action="qq-connect"]').disabled,false);assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,1);}finally{dom.window.close();}
+});
+
+test('QQ logout refreshes login state and opens a new QR without connecting',async()=>{
+  let loggedIn=true;
+  const {dom,document,calls}=setup(readyStatus,{'qq-status':async()=>ok({state:loggedIn?'online':'awaiting_login',login:{online:loggedIn,self_id:loggedIn?'22222':''}}),'qq-logout':async()=>{loggedIn=false;return ok({state:'awaiting_login'});},'qq-login-view':async()=>ok({qrcode_data_url:'data:image/png;base64,YQ=='})});
+  try{await tick();document.querySelector('[data-page="qq"]').click();await tick();document.querySelector('[data-action="qq-logout"]').click();await tick();assert.equal(document.querySelector('#modal').open,true);assert.ok(document.querySelector('#modal img.qr-image'));assert.match(document.querySelector('#qq-account-status').textContent,/等待扫码/);assert.equal(document.querySelector('[data-action="qq-connect"]').disabled,true);const actions=calls.map(c=>c.args.action);assert.ok(actions.indexOf('qq-login-view')>actions.indexOf('qq-logout'));assert.equal(actions.slice(actions.indexOf('qq-logout')).includes('qq-connect'),false);}finally{dom.window.close();}
+});
+
+test('failed QQ logout does not proceed to QR',async()=>{
+  const {dom,document,calls}=setup(readyStatus,{'qq-logout':async()=>({ok:false,code:'adapter_stop_failed'})});
+  try{await tick();document.querySelector('[data-page="qq"]').click();await tick();document.querySelector('[data-action="qq-logout"]').click();await tick();assert.equal(calls.some(c=>c.args.action==='qq-login-view'),false);assert.match(document.querySelector('#feedback').textContent,/adapter_stop_failed/);}finally{dom.window.close();}
+});
+
+test('messages escape hostile text and render media without remote resources',async()=>{
+  const injected='<img src="https://attacker.invalid/pixel" onerror="window.compromised=true">';
+  const {dom,document}=setup(readyStatus,{'message-list':async()=>ok({items:[item('1','received',{text:injected,sender_id:injected,segments:[{type:'image',id:injected,text:injected,url:'https://attacker.invalid/pixel'}]})],next_cursor:''})});
+  try{await tick();document.querySelector('[data-page="messages"]').click();await tick();const records=document.querySelector('#message-results');assert.match(records.textContent,/<img src=/);assert.match(records.textContent,/图片/);assert.equal(records.querySelector('img,iframe,a,video,audio'),null);assert.equal(dom.window.compromised,undefined);}finally{dom.window.close();}
+});
+
+test('message status labels keep pending, failed and unknown distinct from success',async()=>{
+  const states=['received','accepted','dispatched','succeeded','failed','expired','cancelled','unknown','future'];
+  const {dom,document}=setup(readyStatus,{'message-list':async()=>ok({items:states.map((state,i)=>item(String(i),state,{error_code:state==='failed'?'qq_send_failed':''})),next_cursor:''})});
+  try{await tick();document.querySelector('[data-page="messages"]').click();await tick();assert.deepEqual([...document.querySelectorAll('.message-card .badge')].map(el=>el.textContent),['已收到','等待发送','发送中','发送成功','发送失败','已过期','已取消','结果未知','状态未知']);assert.equal(document.querySelectorAll('.message-card .badge.ok').length,2);assert.match(document.querySelector('#message-results').textContent,/qq_send_failed/);}finally{dom.window.close();}
+});
+
+test('message pagination appends and deduplicates, filter submits exact query and resets cursor',async()=>{
+  const payloads=[];
+  const {dom,document}=setup(readyStatus,{'message-list':async(payload)=>{payloads.push(payload);return ok(payload.cursor?{items:[item('1'),item('2')],next_cursor:''}:{items:[item('1')],next_cursor:'opaque-next'});}});
+  try{await tick();document.querySelector('[data-page="messages"]').click();await tick();document.querySelector('[data-messages="more"]').click();await tick();assert.equal(document.querySelectorAll('.message-card').length,2);assert.equal(payloads[1].cursor,'opaque-next');assert.match(document.querySelector('#message-refresh-state').textContent,/自动刷新已暂停/);const form=document.querySelector('#message-filters');form.elements.direction.value='sent';form.elements.status.value='failed';form.elements.conversation_id.value='private-33333';form.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await tick();assert.deepEqual({...payloads[2]},{direction:'sent',status:'failed',conversation_id:'private-33333',limit:50,cursor:''});assert.equal(document.querySelectorAll('.message-card').length,1);}finally{dom.window.close();}
+});
+
+test('message read failure is not an empty success and keeps last observed records',async()=>{
+  let outcome=0;
+  const {dom,document}=setup(readyStatus,{'message-list':async()=>++outcome===1?{ok:false,code:'upstream_unavailable'}:outcome===2?ok({items:[item('old')],next_cursor:''}):{ok:false,code:'upstream_timeout'}});
+  try{await tick();document.querySelector('[data-page="messages"]').click();await tick();assert.match(document.querySelector('#message-results').textContent,/upstream_unavailable/);assert.doesNotMatch(document.querySelector('#message-results').textContent,/暂无符合/);document.querySelector('[data-messages="refresh"]').click();await tick();assert.equal(document.querySelectorAll('.message-card').length,1);document.querySelector('[data-messages="refresh"]').click();await tick();assert.match(document.querySelector('#message-results').textContent,/保留上次读取/);assert.match(document.querySelector('#message-results').textContent,/upstream_timeout/);assert.equal(document.querySelectorAll('.message-card').length,1);}finally{dom.window.close();}
+});
+
+test('automatic message refresh preserves filter input, pauses for inspection and older pages',async()=>{
+  let reads=0;
+  const {dom,document,intervals}=setup(readyStatus,{'message-list':async(payload)=>{reads++;return ok({items:[item(payload.cursor?'older':'new')],next_cursor:'next',account_id:'22222',connected:true});}});
+  try{await tick();document.querySelector('[data-page="messages"]').click();await tick();const timer=intervals.find(t=>t.delay===5000);const input=document.querySelector('#message-filters input');input.value='editing';input.focus();timer.callback();await tick();assert.equal(reads,1);input.blur();timer.callback();await tick();assert.equal(reads,2);assert.equal(document.querySelector('#message-filters input'),input);assert.equal(input.value,'editing');document.querySelector('.message-card details').open=true;timer.callback();await tick();assert.equal(reads,2);document.querySelector('.message-card details').open=false;document.querySelector('[data-messages="more"]').click();await tick();assert.equal(reads,3);timer.callback();await tick();assert.equal(reads,3);assert.equal(document.querySelectorAll('.message-card').length,2);assert.match(document.querySelector('#message-results').textContent,/当前查询：QQ 22222/);}finally{dom.window.close();}
+});
+
+test('automatic QQ connect requires a real number, attempts once, and retries only explicitly after failure',async()=>{
+  let account='';let connects=0;
+  const {dom,document,intervals}=setup(readyStatus,{'qq-status':async()=>ok({state:'online',login:{online:true,self_id:account}}),'qq-connect':async()=>{connects++;return {ok:false,code:'adapter_not_ready'};}});
+  try{await tick();assert.equal(connects,0);document.querySelector('[data-page="qq"]').click();await tick();account='22222';const timer=intervals.find(t=>t.delay===5000);timer.callback();await tick();assert.equal(connects,1);assert.match(document.querySelector('#qq-account-status').textContent,/自动接入失败：adapter_not_ready/);timer.callback();timer.callback();await tick();assert.equal(connects,1);document.querySelector('[data-action="qq-connect"]').click();await tick();assert.equal(connects,2);assert.match(document.querySelector('[data-action="qq-connect"]').textContent,/重试接入/);}finally{dom.window.close();}
+});
+
+test('QR polling observes a login and connects once without requiring the dialog to be closed',async()=>{
+  let online=false;let connects=0;let finish;
+  const {dom,document,intervals}=setup(readyStatus,{'qq-status':async()=>ok({state:online?'online':'awaiting_login',login:{online,self_id:online?'22222':''}}),'qq-login-view':async()=>ok({qrcode_data_url:'data:image/png;base64,YQ=='}),'qq-connect':()=>{connects++;return new Promise(resolve=>{finish=resolve;});}});
+  try{await tick();document.querySelector('[data-page="qq"]').click();await tick();document.querySelector('[data-action="qq-login-view"]').click();await tick();assert.equal(document.querySelector('#modal').open,true);online=true;const timer=intervals.find(t=>t.delay===5000);timer.callback();await tick();assert.equal(connects,1);assert.equal(document.querySelector('#modal').open,false);timer.callback();document.querySelector('#modal-close').click();await tick();assert.equal(connects,1);finish(ok({}));await tick();timer.callback();await tick();assert.equal(connects,1);}finally{dom.window.close();}
+});
+
+test('logout blocks stale online snapshots and resumes only after observing the new login transition',async()=>{
+  let account='22222';let online=true;let connects=0;
+  const {dom,document,intervals}=setup(readyStatus,{'qq-status':async()=>ok({state:online?'online':'awaiting_login',login:{online,self_id:account}}),'qq-connect':async()=>{connects++;return ok({});},'qq-logout':async()=>ok({state:'awaiting_login'}),'qq-login-view':async()=>ok({qrcode_data_url:'data:image/png;base64,YQ=='})});
+  try{await tick();assert.equal(connects,1);document.querySelector('[data-page="qq"]').click();await tick();document.querySelector('[data-action="qq-logout"]').click();await tick();const timer=intervals.find(t=>t.delay===5000);timer.callback();await tick();assert.equal(connects,1);assert.match(document.querySelector('#qq-account-status').textContent,/自动接入已暂停/);online=false;timer.callback();await tick();online=true;account='44444';timer.callback();await tick();assert.equal(connects,2);timer.callback();await tick();assert.equal(connects,2);}finally{dom.window.close();}
+});
+
+test('reply modes show observed readiness and distinguish AI from fixed reply',async()=>{
+  const status={...readyStatus,reply_mode:{mode:'local',label:'默认回复',ready:true,code:'ok'}};
+  const {dom,document}=setup(status);
+  try{await tick();assert.match(document.querySelector('#content').textContent,/当前回复模式：固定回复/);document.querySelector('[data-page="qq"]').click();await tick();status.reply_mode={mode:'ai',label:'模型已配置，插件未就绪',ready:false,code:'reply_not_ready'};document.querySelector('[data-action="qq-status"]').click();await tick();const account=document.querySelector('#qq-account-status');assert.match(account.textContent,/当前回复模式：AI 回复/);assert.match(account.textContent,/尚未就绪/);assert.match(account.textContent,/reply_not_ready/);}finally{dom.window.close();}
+});
+
+test('message cards use canonical conversation types, keep account UUID technical, and flag truncation',async()=>{
+  const {dom,document}=setup(readyStatus,{'message-list':async()=>ok({account_id:'22222',connected:true,items:['PRIVATE','GROUP','CHANNEL'].map((type,i)=>item(String(i),'received',{account_id:'core-account-uuid',conversation:{type,id:'conversation-'+i},truncated:i===1})),next_cursor:''})});
+  try{await tick();document.querySelector('[data-page="messages"]').click();await tick();const routes=[...document.querySelectorAll('.message-route')].map(el=>el.textContent);assert.match(routes[0],/私聊/);assert.match(routes[1],/群聊/);assert.match(routes[2],/频道/);assert.ok(routes.every(route=>!route.includes('core-account-uuid')));assert.match(document.querySelectorAll('.message-card')[1].textContent,/内容已截断/);assert.match(document.querySelector('.message-ids').textContent,/账号资源core-account-uuid/);assert.match(document.querySelector('#message-results').textContent,/当前查询：QQ 22222/);}finally{dom.window.close();}
+});
+
+test('already ready account is observed once and later plugin changes do not cause automatic reconnect',async()=>{
+  const status={...readyStatus,qq_connection:{connected:true,account_id:'22222',code:'ok'},reply_mode:{mode:'local',ready:true}};
+  const {dom,document,calls,intervals}=setup(status,{'qq-status':async()=>ok({state:'online',login:{online:true,self_id:'22222'}})});
+  try{await tick();assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,0);document.querySelector('[data-page="qq"]').click();await tick();status.reply_mode.ready=false;intervals.find(t=>t.delay===5000).callback();await tick();assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,0);}finally{dom.window.close();}
+});
+
+test('explicit external OneBot connection is not overwritten by private QQ auto-connect',async()=>{
+  let online=false;
+  const {dom,document,calls,intervals}=setup(readyStatus,{'qq-status':async()=>ok({state:online?'online':'awaiting_login',login:{online,self_id:'22222'}}),'qq-connect':async()=>{online=true;return ok({});}});
+  try{await tick();document.querySelector('[data-page="qq"]').click();await tick();const form=document.querySelector('#qq-form');form.elements.account_id.value='55555';form.elements.ws_url.value='ws://127.0.0.1:3001';form.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await tick();intervals.find(t=>t.delay===5000).callback();await tick();const connects=calls.filter(c=>c.args.action==='qq-connect');assert.equal(connects.length,1);assert.equal(connects[0].args.payload.account_id,'55555');assert.match(document.querySelector('#qq-account-status').textContent,/已选择手动 OneBot/);}finally{dom.window.close();}
+});
+
+test('canonical uppercase message segments render text once and translate media types',async()=>{
+  const {dom,document}=setup(readyStatus,{'message-list':async()=>ok({items:[item('canonical','received',{text:'canonical body',segments:[{type:'TEXT',text:'canonical body'},{type:'IMAGE',id:'image-ref'},{type:'MENTION',id:'123'},{type:'REPLY',id:'reply-ref'}]}),item('fallback','received',{text:'',segments:[{type:'TEXT',text:'upper '},{type:'text',text:'lower'},{type:'image',id:'legacy'}]})],next_cursor:''})});
+  try{await tick();document.querySelector('[data-page="messages"]').click();await tick();const cards=document.querySelectorAll('.message-card');assert.equal(cards[0].querySelector('.message-text').textContent,'canonical body');assert.equal(cards[0].textContent.split('canonical body').length-1,1);assert.equal(cards[0].querySelector('.message-media').textContent,'[图片] [提及] [回复引用]');assert.equal(cards[1].querySelector('.message-text').textContent,'upper lower');assert.equal(cards[1].querySelector('.message-media').textContent,'[图片]');assert.equal(document.querySelector('#message-results img'),null);}finally{dom.window.close();}
 });

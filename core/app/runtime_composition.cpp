@@ -319,6 +319,7 @@ struct State {
   std::unique_ptr<target::OperationObservationApplication> observations;
   std::unique_ptr<target::ObservationFeedApplication> log_changes;
   std::unique_ptr<target::ObservationFeedApplication> message_changes;
+  std::unique_ptr<target::MessageHistoryApplication> message_history;
   std::unique_ptr<target::RuntimeBootstrapDeliveryApplication> bootstrap_delivery;
   std::unique_ptr<target::HostFenceRegistry> host_fences;
   std::unique_ptr<target::SystemHostClockPort> host_gate_clock;
@@ -619,6 +620,9 @@ compose_runtime_service(const platform::ProcessConfig& config) {
           state->message_changes = std::move(
               std::get<std::unique_ptr<target::ObservationFeedApplication>>(runtime_messages));
 
+          state->message_history =
+              target::make_message_history_application({factory, *state->authorization, {}});
+
           auto bootstrap =
               target::runtime_resources_detail::make_runtime_bootstrap_delivery_application(
                   {factory, *state->ids, *state->secrets, *state->authorization});
@@ -775,6 +779,7 @@ compose_runtime_service(const platform::ProcessConfig& config) {
       options.observations = state->observations.get();
       options.log_changes = state->log_changes.get();
       options.message_changes = state->message_changes.get();
+      options.message_history = state->message_history.get();
       options.bootstrap = state->bootstrap_delivery.get();
       options.host_gate = state->host_gate.get();
       // BOOT-02 Control platform peer: only the deployment-enrolled actual mTLS leaf fingerprint

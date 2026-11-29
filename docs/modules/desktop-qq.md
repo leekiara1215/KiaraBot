@@ -5,10 +5,10 @@
 `scripts/desktop/native_qq.py` 属于外层运维，不进入 Core。输入为当前安装的
 `Layout`，输出为 JSON 状态。只管理 `<data-dir>/native-qq` 的 QQ 副本、NapCat、配置、
 下载缓存与进程；绝不修改系统 QQ、登录现有账号、发送消息或调用 Docker。
-`NativeQQ(layout)` 提供 `detect/install/start/stop/status/login_view`。
+`NativeQQ(layout)` 提供 `detect/install/start/stop/status/login_view/logout`。
 
 `status` 返回 `outcome`、`state`、`webui_url`、`onebot_ws_url`、凭据文件路径、
-`login.online/self_id/phase` 和发行来源。`state` 为 `not_installed/stopped/starting/
+`login.online/self_id/phase`、在线时的可选昵称 `nickname` 和发行来源。`state` 为 `not_installed/stopped/starting/
 awaiting_login/online/failed`。登录二维码和 WebUI 密码仅通过显式本机
 `login_view()` 返回，不写诊断日志；真实登录及收发由内测用户完成。
 
@@ -71,13 +71,20 @@ QQ.app、napcat、host、cache 是可重新供应的组件，不进入账号备�
 process.json、instance.lock、process.log、work/cache、work/logs 也不进入账号备份。
 每次启动移除上次生成的二维码，避免将过期二维码显示为当前登录挑战。
 
+`logout` 先停止自有 QQ 进程，再以空 autoLoginAccount 启动并回到新二维码；不删除账号数据。
+固定 NapCat 版本没有 QQ 账号注销 HTTP 接口（WebUI 的 auth/logout 仅注销 WebUI 凭据）。
+因此此操作只结束本机连接并切换扫码，不承诺撤销平台令牌或其他设备会话。
+若重启后意外自动登录，立即停止进程并返回 `qq_logout_incomplete`，不能假装已退出。
+桌面产品层先禁用并停止旧 adapter，登录和业务连接状态分别显示；确认新登录号码后，
+由桌面按用户选择的默认接入策略重新连接，退出操作期间禁止旧状态触发自动重连。
+
 ## 错误与验收
 
 错误前缀 `qq_`：`platform_unsupported`、`source_invalid`、`download_failed`、
 `download_integrity`、`archive_unsafe`、`signature_invalid`、`version_unsupported`、
 `components_missing`、`components_changed`、`port_busy`、`process_not_owned`、
 `start_failed`、`start_timeout`、`webui_unavailable`、`state_invalid`、`instance_locked`、
-`install_failed`、`process_stuck`。
+`install_failed`、`process_stuck`、`logout_incomplete`。
 等待用户扫码返回 `awaiting_login`，不是安装失败；QQ 平台登录成功不意味着消息业务链已经验收。
 
 文档影响：本模块行为文档与下载资源清单需同步；根 README、launcher/infrastructure、架构和

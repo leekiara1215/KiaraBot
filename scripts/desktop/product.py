@@ -47,9 +47,10 @@ ACTIONS = frozenset(('status', 'install', 'start', 'stop', 'doctor', 'diagnostic
                     'backup', 'restore', 'admin-password', 'trust-ca', 'plugin-list',
                     'plugin-import', 'plugin-enable', 'plugin-disable', 'plugin-uninstall',
                     'plugin-config', 'model-config', 'qq-detect', 'qq-install',
-                    'qq-start', 'qq-stop', 'qq-status', 'qq-connect', 'qq-login-view'))
+                    'qq-start', 'qq-stop', 'qq-status', 'qq-connect', 'qq-login-view',
+                    'qq-logout', 'message-list'))
 READ_ACTIONS = frozenset(('status', 'doctor', 'diagnostics', 'admin-password',
-                         'plugin-list', 'qq-detect', 'qq-status', 'qq-login-view'))
+                         'plugin-list', 'qq-detect', 'qq-status', 'qq-login-view', 'message-list'))
 MAX_REQUEST = 1024 * 1024
 MAX_PACKAGE = 64 * 1024 * 1024
 BUILTINS = ('local-reply', 'ai-reply', 'reminder')
@@ -203,6 +204,8 @@ class Product:
                   'plugins': self.registry()['plugins'], 'qq': self.registry().get('qq'),
                   'limits': ['真实 QQ 收发与付费模型由用户验收', '单机内测，未公证签名']}
         result['delegations'] = delegations.status(self.layout)
+        result['qq_connection'] = self.qq_connection()
+        result['reply_mode'] = self.reply_mode_status(running=result['running'])
         if self.layout.config_file('host').is_file():
             result['host'] = host.HostProcess(messaging.Installation(self.layout.data_dir)).status()
         return result
@@ -245,10 +248,11 @@ class Product:
                 if not item.get('uninstalled'):
                     self.ensure_plugin_configuration(item)
         qq = self.registry().get('qq')
-        if qq:
+        if qq and qq.get('enabled', True):
             try:
                 if qq.get('managed_native'):
                     result['native_qq'] = self.qq('start', {})
+                self.ensure_reply_mode()
                 result['adapter'] = self.start_adapter(qq)
             except Exception as error:
                 result['adapter'] = {'running': False, 'code': getattr(error, 'code', 'adapter_start_failed')}
@@ -651,6 +655,165 @@ class Product:
         result = process.wait_ready()
         return {'status': process.status(), 'readiness': result}
 
+    def qq_connection(self):
+        qq = self.registry().get('qq')
+        result = {'connected': False, 'account_id': qq.get('account_id') if qq else None,
+                  'code': 'qq_not_connected', 'readiness': {}}
+        if not qq or not qq.get('enabled', True):
+            return result
+        try:
+            process = self.adapter_process(qq)
+            if not process.running():
+                result['code'] = 'adapter_stopped'
+                return result
+            state = process.status()
+            result['readiness'] = state.get('readiness', {})
+            result['connected'] = result['readiness'].get('ready') is True
+            result['code'] = 'ok' if result['connected'] else 'adapter_not_ready'
+        except Exception as error:
+            result['code'] = getattr(error, 'code', 'adapter_status_unavailable')
+        return result
+
+    def account_provisioner(self, account):
+        # Keep identities and delivery receipts scoped to each platform account;
+        # switching after logout must never reuse another account's trial state.
+        name = 'product-qq-' + hashlib.sha256(account.encode()).hexdigest() + '.json'
+        target = self.layout.config_dir / name
+        if not target.exists():
+            legacy = provision.TrialState(self.layout.data_dir)
+            if legacy.get('platform_account_id') == account and legacy.get('account_id'):
+                lm.write_private_json(target, legacy.document)
+        return provision.Provisioner(self.layout.data_dir, state_name=name)
+
+    def logout_qq(self, payload):
+        self.require_installed()
+        document = self.registry()
+        qq = document.get('qq')
+        if qq:
+            # Persist the disabled intent first; a later start must not reconnect
+            # the old identity after a failed/interrupted logout.
+            qq['enabled'] = False
+            self.save(document)
+            self.adapter_process(qq).stop()
+        from native_qq import NativeQQ
+        result = NativeQQ(self.layout).logout()
+        result['connection'] = self.qq_connection()
+        return result
+
+    def message_list(self, payload):
+        self.require_installed()
+        direction = payload.get('direction') or 'all'
+        status = payload.get('status') or ''
+        if direction not in ('all', 'received', 'sent') or status not in (
+                '', 'received', 'accepted', 'dispatched', 'succeeded', 'failed',
+                'expired', 'cancelled', 'unknown'):
+            raise ProductError('input_invalid', 'Invalid message direction or status')
+        limit = payload.get('limit', 50)
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise ProductError('input_invalid', 'Message page size must be 1–100')
+        conversation = text(payload.get('conversation_id') or '', 'conversation_id', maximum=256, required=False)
+        cursor = text(payload.get('cursor') or '', 'cursor', maximum=8192, required=False)
+        qq = self.registry().get('qq')
+        connection = self.qq_connection()
+        if not qq:
+            return {'items': [], 'next_cursor': '', 'retention_days': 7,
+                    'connected': False, 'account_id': None, 'code': 'qq_not_connected'}
+        values = {'direction': direction, 'limit': str(limit)}
+        if status: values['status'] = status
+        if conversation: values['conversation_id'] = conversation
+        if cursor: values['cursor'] = cursor
+        result = self.client().request_authenticated('GET',
+            '/api/v1/accounts/' + qq['resource_id'] + '/messages?' + urllib.parse.urlencode(values))
+        result['connected'] = connection['connected']
+        result['account_id'] = qq['account_id']
+        return result
+
+    def reply_plugin_ready(self, item):
+        facts = self.instance(item).get('state', {})
+        configuration = self.client().request_authenticated('GET',
+            '/api/v1/installations/%s/instances/%s/configuration' % (item['id'], item['instance_id']))
+        return (item.get('desired') == 'DESIRED_RUNNING' and
+                facts.get('registered') is True and facts.get('desired') == 'DESIRED_RUNNING' and
+                configuration.get('plugin', {}).get('apply_state') == 'CONFIG_APPLY_APPLIED')
+
+    def reply_mode_status(self, *, running=True):
+        saved = self.registry().get('reply_mode', {})
+        mode = saved.get('mode', 'none')
+        result = {'mode': mode, 'label': {'local': '固定回复', 'ai': 'AI 回复'}.get(mode, '尚未接入'),
+                  'ready': False}
+        identifier = saved.get('installation_id')
+        if not running or not identifier:
+            return result
+        try:
+            _, item = self.plugin_item(identifier)
+            result['ready'] = self.reply_plugin_ready(item)
+            if not result['ready']: result['code'] = 'reply_plugin_not_ready'
+        except Exception as error:
+            result['code'] = getattr(error, 'code', 'reply_status_unavailable')
+        return result
+
+    def reply_handlers(self):
+        return [item for item in self.registry()['plugins'] if
+                item['plugin_type_id'] in ('local-reply', 'ai-reply') and
+                not item.get('uninstalled') and not item.get('delete_operation')]
+
+    def ensure_reply_mode(self):
+        document = self.registry()
+        ai = bool(document.get('model_id') and document.get('model_alias'))
+        mode, selected = ('ai', 'ai-reply') if ai else ('local', 'local-reply')
+        active = [item for item in self.reply_handlers() if item.get('desired') == 'DESIRED_RUNNING']
+        previous_id = document.get('reply_mode', {}).get('installation_id')
+        previous = next((item for item in active if item['id'] == previous_id), active[0] if active else None)
+        replacement = None
+        changed = False
+        try:
+            # Confirm the old mode stopped before the replacement can accept ordinary text.
+            for item in active:
+                if item['plugin_type_id'] != selected:
+                    changed = True
+                    self.set_plugin({'id': item['id']}, False)
+            changed = True
+            replacement = self.import_plugin({'builtin': selected})
+            # An import can reuse one generation while older manually enabled instances exist.
+            for item in self.reply_handlers():
+                if item['id'] != replacement['id'] and item.get('desired') == 'DESIRED_RUNNING':
+                    self.set_plugin({'id': item['id']}, False)
+            if replacement.get('desired') != 'DESIRED_RUNNING':
+                self.set_plugin({'id': replacement['id']}, True)
+            _, replacement = self.plugin_item(replacement['id'])
+            values = dict(replacement.get('last_applied_values', {}))
+            account = (self.registry().get('qq') or {}).get('account_id', '')
+            values['self_user_id'] = account
+            if ai:
+                values.update({'model': self.registry()['model_id'], 'auto_reply': True})
+                principal = self.ensure_plugin_identity(replacement)
+                self.grant_principal(principal, [('RESOURCE_MODEL', document['model_id'], ('model.chat',))])
+            else:
+                values.setdefault('prefix', '收到：')
+            if values != replacement.get('last_applied_values'):
+                self.plugin_config({'id': replacement['id'], 'values': values})
+            delegations.start(self.layout)
+            _, replacement = self.plugin_item(replacement['id'])
+            if not self.reply_plugin_ready(replacement):
+                raise ProductError('reply_plugin_not_ready', '回复插件尚未就绪，请重试连接。')
+            latest = self.registry()
+            latest['reply_mode'] = {'mode': mode, 'installation_id': replacement['id']}
+            self.save(latest)
+            return {'mode': mode, 'label': 'AI 回复' if ai else '固定回复', 'ready': True}
+        except Exception as original:
+            if changed:
+                try:
+                    # import_plugin may persist/start an instance before raising. Discover it
+                    # from the registry; do not restore the old mode until every candidate stops.
+                    for item in self.reply_handlers():
+                        self.set_plugin({'id': item['id']}, False)
+                    if previous:
+                        self.set_plugin({'id': previous['id']}, True)
+                except Exception:
+                    raise ProductError('reply_mode_recovery_pending',
+                        '回复模式切换未完成，旧模式未自动恢复；请检查插件状态后重试。') from original
+            raise
+
     def connect_qq(self, payload):
         self.require_installed()
         managed_native = not bool(payload.get('account_id'))
@@ -672,23 +835,26 @@ class Product:
         token = text(payload.get('token'), 'token', maximum=512)
         document = self.registry()
         old = document.get('qq')
-        if old and old['account_id'] != account:
-            raise ProductError('account_switch_requires_unbind', 'Disconnect the existing account before changing accounts')
-        helper = provision.Provisioner(self.layout.data_dir)
+        if old and old['account_id'] != account and old.get('enabled', True):
+            raise ProductError('account_switch_requires_logout', '先退出当前 QQ，再连接另一个账号。')
+        helper = self.account_provisioner(account)
         resource_id = helper.ensure_account(account)
         adapter_id, _ = helper.ensure_adapter_identity()
         helper.ensure_recipients(resource_id, adapter_id)
         helper.ensure_grants({'account': resource_id}, 'beta-account')
+        self.grant([('RESOURCE_ACCOUNT', resource_id, ('message.read',))])
         helper.ensure_adapter_binding(resource_id, adapter_id)
         if old:
             self.adapter_process(old).stop()
         lm.write_private_file(self.layout.secret('onebot-token'), token)
         qq = {'account_id': account, 'resource_id': resource_id,
-              'adapter_instance_id': adapter_id, 'ws_url': ws_url, 'managed_native': managed_native}
+              'adapter_instance_id': adapter_id, 'ws_url': ws_url, 'managed_native': managed_native,
+              'enabled': True}
         document['qq'] = qq
         self.save(document)
+        reply = self.ensure_reply_mode()
         delegations.start(self.layout)
-        return {'qq': qq, 'adapter': self.start_adapter(qq)}
+        return {'qq': qq, 'adapter': self.start_adapter(qq), 'reply_mode': reply}
 
     def qq(self, action, payload):
         from native_qq import NativeQQ
@@ -935,8 +1101,9 @@ class Product:
                 values = dict(item.get('last_applied_values', {})); values['model'] = model_id
                 self.plugin_config({'id': item['id'], 'values': values})
         delegations.refresh(self.layout)
+        reply = self.ensure_reply_mode()
         return {'model_id': model_id, 'configured': True, 'real_provider_tested': False,
-                'result': result}
+                'result': result, 'reply_mode': reply}
 
     def dispatch(self, action, payload):
         direct = {'status': self.status, 'install': self.install, 'start': self.start,
@@ -944,6 +1111,7 @@ class Product:
                   'plugin-import': self.import_plugin, 'plugin-list': self.plugin_list,
                   'plugin-uninstall': self.uninstall_plugin, 'plugin-config': self.plugin_config,
                   'model-config': self.model_config, 'qq-connect': self.connect_qq,
+                  'qq-logout': self.logout_qq, 'message-list': self.message_list,
                   'backup': self.backup, 'restore': self.restore}
         if action in direct:
             return direct[action](payload)

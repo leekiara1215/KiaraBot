@@ -15,6 +15,7 @@
 #include "kiarabot/core/domain/target/scheduler_rules.hpp"
 #include "kiarabot/core/ports/target/business_ports.hpp"
 #include "kiarabot/infrastructure/postgres/security_factory.hpp"
+#include "message_history.hpp"
 #include "model_store.hpp"
 #include "record_access.hpp"
 #include "runtime_events.hpp"
@@ -321,6 +322,10 @@ private:
 
 class RuntimeWork final : public WorkDelegate<target::RuntimeUnitOfWork> {
 public:
+  target::Outcome<std::vector<target::MessageHistoryRecord>>
+  list_message_records(const target::MessageHistoryQuery& query) override {
+    return detail::list_message_records(management_sql_, query);
+  }
   target::Outcome<std::optional<target::RuntimeManagementReceipt>>
   management_receipt(const target::ReceiptKey& key) override {
     return detail::find_management_receipt(management_sql_, key);

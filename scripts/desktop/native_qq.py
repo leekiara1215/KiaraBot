@@ -551,6 +551,20 @@ class NativeQQ:
             self._stop_owned()
         return self.status()
 
+    def logout(self):
+        """End this private connection and return to a new QR login flow.
+
+        The pinned shell has no account logout HTTP route. Stop our owned process
+        and restart with the generated empty autoLoginAccount, retaining local data.
+        This does not revoke other QQ device sessions or delete saved accounts.
+        """
+        self.stop()
+        result = self.start()
+        if result.get('login', {}).get('online'):
+            self.stop()
+            _fail('logout_incomplete', 'QQ resumed a session; it was stopped. Start login again to select an account.')
+        return result
+
     def _webui_request(self, path, body=None, credential=None):
         ports = self._ports()
         conn = http.client.HTTPConnection('127.0.0.1', ports['webui'], timeout=2)
@@ -579,6 +593,8 @@ class NativeQQ:
             info = self._webui_request('/QQLogin/GetQQLoginInfo', credential=credential)
             if re.fullmatch('[0-9]{5,20}', str(info.get('uin', ''))):
                 result['self_id'] = str(info['uin'])
+            if isinstance(info.get('nick'), str):
+                result['nickname'] = info['nick'][:128]
         return result
 
     def status(self, probe=True):

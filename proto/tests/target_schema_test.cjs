@@ -140,3 +140,20 @@ check('TargetRuntimeCreateSharedNamespaceResponse', {namespace: {}}, false);
 check('TargetRuntimeGetSharedNamespaceResponse', {namespace: namespaceRecord, members: [], quota}, true);
 check('TargetRuntimeGetSharedNamespaceResponse', {}, false);
 console.log('Target schemas reject missing identity, empty result, zero generation and uint64 overflow; valid fixtures pass');
+
+// Message history exposes safe display content only; receipt states retain their original meaning.
+const messageRecord = {id: 'record', account_id: '11111111-1111-4111-8111-111111111111',
+  adapter_id: 'adapter', direction: 'sent', occurred_at: '2026-11-29T00:00:00Z',
+  recorded_at: '2026-11-29T00:00:00Z', conversation: {id: 'conversation', type: 'PRIVATE'},
+  sender_id: '', text: 'fixture', truncated: false, segments: [{type: 'text', text: 'fixture', id: ''}],
+  status: 'dispatched', execution_outcome: 'UNKNOWN', platform_message_id: '',
+  event_id: '', action_id: 'action', error_code: ''};
+check('MessageRecordPage', {items: [messageRecord], next_cursor: '', retention_days: 7}, true);
+check('MessageRecordPage', {items: [], next_cursor: '', retention_days: 30}, false);
+check('MessageRecord', {...messageRecord, status: 'delivered'}, false);
+check('MessageRecord', {...messageRecord, metadata: {}}, false);
+check('MessageRecord', {...messageRecord, segments: [{type: 'image', text: '', id: '', uri: 'https://example.invalid/media'}]}, false);
+for (const field of api.components.schemas.MessageRecord.required) {
+  const incomplete = structuredClone(messageRecord); delete incomplete[field];
+  check('MessageRecord', incomplete, false);
+}
