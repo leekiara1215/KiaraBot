@@ -26,7 +26,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / "build/beta-package"
-VERSION = "0.1.0-beta.2"
+VERSION = "0.1.0-beta.3"
 MINIMUM_MACOS = "27.2"
 APP_NAME = "KiaraBot Beta.app"
 MACH_MAGIC = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"}
@@ -306,7 +306,7 @@ def bundle(runtime):
             "CFBundleIdentifier": "dev.kiarabot.beta", "CFBundleExecutable": "kiarabot-desktop",
             "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.1.0",
             "CFBundleIconFile": "icon.icns",
-            "CFBundleVersion": "2", "LSMinimumSystemVersion": MINIMUM_MACOS,
+            "CFBundleVersion": "3", "LSMinimumSystemVersion": MINIMUM_MACOS,
             "NSHighResolutionCapable": True, "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
         }, stream)
     run("/usr/bin/codesign", "--force", "--sign", "-", contents.parent, capture_output=True)

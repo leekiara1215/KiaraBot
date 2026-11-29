@@ -50,8 +50,8 @@ def test_reply_mode_stops_previous_before_enabling_default(tmp_path, monkeypatch
     monkeypatch.setattr(product.delegations, 'start', lambda _: None)
     assert instance.ensure_reply_mode()['ready']
     assert calls[:2] == [('state', opposite, False), ('import', selected)]
-    assert configured[0]['values']['self_user_id'] == '12345'
-    if ai: assert configured[0]['values'] == {'self_user_id': '12345', 'model': 'model-id', 'auto_reply': True}
+    assert configured[0]['values']['self_user_ids'] == '12345'
+    if ai: assert configured[0]['values'] == {'self_user_id': '', 'self_user_ids': '12345', 'model': 'model-id', 'auto_reply': True}
     else: assert configured[0]['values']['prefix'] == '保留：'
     assert instance.registry()['reply_mode']['mode'] == ('ai' if ai else 'local')
 
@@ -143,7 +143,7 @@ def test_account_provisioning_migrates_only_matching_legacy_account(tmp_path, mo
 def test_saved_binding_is_not_reported_connected_without_ready_owned_adapter(tmp_path, monkeypatch):
     instance = product.Product(layout.Layout(data_dir=tmp_path / 'owned'))
     instance.layout.ensure()
-    instance.save({'plugins': [], 'qq': {'account_id': '12345'}})
+    instance.save({'plugins': [], 'qq': {'account_id': '12345', 'adapter_instance_id': 'owned-adapter'}})
     monkeypatch.setattr(instance, 'adapter_process', lambda _: SimpleNamespace(
         running=lambda: True, status=lambda: {'readiness': {'ready': False}}))
     assert not instance.qq_connection()['connected']
@@ -154,29 +154,70 @@ def test_saved_binding_is_not_reported_connected_without_ready_owned_adapter(tmp
 
 def test_logout_persists_disabled_intent_before_adapter_failure(tmp_path, monkeypatch):
     instance = installed_product(tmp_path, monkeypatch)
-    instance.save({'plugins': [], 'qq': {'account_id': '12345', 'enabled': True}})
+    instance.save({'plugins': [], 'qq': {'account_id': '12345', 'enabled': True, 'managed_native': True,
+                  'adapter_instance_id': 'native-adapter'}, 'qq_accounts': {
+                      '12345': {'account_id': '12345', 'enabled': True, 'managed_native': True,
+                                'adapter_instance_id': 'native-adapter'},
+                      '67890': {'account_id': '67890', 'enabled': True}}, 'native_qq_account': '12345'})
     def fail():
         raise RuntimeError('adapter ownership changed')
     monkeypatch.setattr(instance, 'adapter_process', lambda _: SimpleNamespace(stop=fail))
     with pytest.raises(RuntimeError):
         instance.logout_qq({})
     assert instance.registry()['qq']['enabled'] is False
+    assert instance.registry()['qq_accounts']['67890']['enabled'] is True
 
 
-def test_message_history_uses_only_bound_account_and_encodes_filters(tmp_path, monkeypatch):
+def test_message_history_routes_explicit_qq_to_its_core_resource(tmp_path, monkeypatch):
     instance = installed_product(tmp_path, monkeypatch)
-    instance.save({'plugins': [], 'qq': {'account_id': '12345', 'resource_id': 'bound-account'}})
-    monkeypatch.setattr(instance, 'qq_connection', lambda: {'connected': False})
+    first = {'account_id': '12345', 'resource_id': 'account-a'}
+    second = {'account_id': '67890', 'resource_id': 'account-b'}
+    instance.save({'plugins': [], 'qq': first, 'qq_accounts': {'12345': first, '67890': second}})
     requests = []
     def request(method, path):
         requests.append((method, path))
         return {'items': [], 'next_cursor': '', 'retention_days': 7}
     monkeypatch.setattr(instance, 'client', lambda: SimpleNamespace(request_authenticated=request))
-    result = instance.message_list({'account_id': 'foreign', 'conversation_id': 'a&b', 'cursor': 'x/y+'})
-    assert result['account_id'] == '12345' and result['connected'] is False
-    assert requests == [('GET', '/api/v1/accounts/bound-account/messages?direction=all&limit=50&conversation_id=a%26b&cursor=x%2Fy%2B')]
+    result = instance.message_list({'account_id': '67890', 'conversation_id': 'a&b', 'cursor': 'x/y+'})
+    assert result['account_id'] == '67890' and result['connected'] is False
+    assert requests == [('GET', '/api/v1/accounts/account-b/messages?direction=all&limit=50&conversation_id=a%26b&cursor=x%2Fy%2B')]
+    assert instance.message_list({})['account_id'] == '12345'
+    assert '/account-a/' in requests[-1][1]
+    with pytest.raises(product.ProductError) as error:
+        instance.message_list({'account_id': '99887'})
+    assert error.value.code == 'qq_account_not_found' and len(requests) == 2
     with pytest.raises(product.ProductError):
         instance.message_list({'limit': True})
+
+
+def test_legacy_qq_and_new_account_keep_separate_credentials(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    old = {'account_id': '12345', 'ws_url': 'ws://127.0.0.1:3001',
+           'adapter_instance_id': 'legacy-instance', 'resource_id': 'legacy-account', 'enabled': True}
+    instance.save({'plugins': [], 'qq': old})
+    layout.write_private_file(instance.layout.secret('onebot-token'), 'legacy-token')
+    payload = {'account_id': '67890', 'ws_url': 'ws://127.0.0.1:3002',
+               'token': 'independent-token'}
+    result = instance.save_qq_adapter(payload)
+    rows = instance.registry()['qq_accounts']
+    assert rows['12345'] == old and not rows['67890']['enabled']
+    assert layout.read_private_file(instance.qq_token_file(rows['12345'])) == 'legacy-token'
+    assert layout.read_private_file(instance.qq_token_file(rows['67890'])) == 'independent-token'
+    assert 'token' not in result['qq'] and 'has_account_token' not in result['qq']
+    instance.save_qq_adapter(dict(payload, ws_url='ws://127.0.0.1:3003', token=''))
+    assert layout.read_private_file(instance.qq_token_file(rows['67890'])) == 'independent-token'
+
+
+def test_native_login_rejects_stale_account_and_does_not_replace_external_config(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save_qq_adapter({'account_id': '12345', 'ws_url': 'ws://127.0.0.1:3001', 'token': 'external'})
+    monkeypatch.setattr(instance, 'qq', lambda *_: {
+        'login': {'online': True, 'self_id': '12345'}, 'onebot_ws_url': 'ws://127.0.0.1:3002'})
+    for number, code in [('67890', 'qq_login_mismatch'), ('12345', 'qq_adapter_already_configured')]:
+        with pytest.raises(product.ProductError) as error:
+            instance.connect_qq({'account_id': number, 'native': True, 'automatic': True})
+        assert error.value.code == code
+    assert instance.registry()['qq_accounts']['12345']['ws_url'].endswith(':3001')
 
 
 def test_plugin_archive_rejects_traversal_and_symlink(tmp_path):

@@ -11,6 +11,7 @@ class AiReply(Plugin):
         self.model = 'default'
         self.auto_reply = False
         self.self_user_id = ''
+        self.self_user_ids = frozenset()
 
     async def on_config(self, config, context):
         model = config.values['model'] if 'model' in config.values else self.model
@@ -18,19 +19,29 @@ class AiReply(Plugin):
                       else self.auto_reply)
         self_user_id = (config.values['self_user_id'] if 'self_user_id' in config.values
                         else self.self_user_id)
+        self_user_ids = self.self_user_ids
+        if 'self_user_ids' in config.values:
+            raw_ids = config.values['self_user_ids']
+            if not isinstance(raw_ids, str) or len(raw_ids) > 2645:
+                raise PluginError(common.INVALID_ARGUMENT)
+            self_user_ids = frozenset(raw_ids.split(',')) if raw_ids else frozenset()
+            if any(not value.isascii() or not value.isdecimal() or not 5 <= len(value) <= 20
+                   for value in self_user_ids):
+                raise PluginError(common.INVALID_ARGUMENT)
         if (not isinstance(model, str) or not model or len(model) > 128 or
                 not isinstance(auto_reply, bool) or not isinstance(self_user_id, str) or
                 len(self_user_id) > 128 or any(character.isspace() for character in self_user_id)):
             raise PluginError(common.INVALID_ARGUMENT)
         # Apply a validated snapshot together: a rejected mode never changes the model or self id.
         self.model, self.auto_reply, self.self_user_id = model, auto_reply, self_user_id
+        self.self_user_ids = self_user_ids
 
     async def on_event(self, event, context):
         if not event.HasField('message_received'):
             return
         message = event.message_received
-        if (message.sender_id and message.sender_id in
-                (self.self_user_id, event.source.account_id)):
+        if message.sender_id and (message.sender_id in self.self_user_ids or
+                                  message.sender_id in (self.self_user_id, event.source.account_id)):
             return
         if message.conversation.type not in (common.ConversationRef.PRIVATE,
                                               common.ConversationRef.GROUP):

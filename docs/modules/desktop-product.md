@@ -14,14 +14,16 @@ stdout始终只有一个 `{ok,code,data,message?}` JSON对象。秘密不得放a
 
 动作：status、install、start、stop、doctor、diagnostics、backup、restore、admin-password、
 trust-ca；plugin-list/import/enable/disable/uninstall/config；model-config；
-qq-detect/install/start/stop/status/connect/login-view/logout；message-list。
+qq-detect/install/start/stop/status/connect/login-view/logout；qq-save-adapter、
+qq-start-adapter、qq-stop-adapter；message-list。
 
 * install可接收password（8–128字符，无换行），部署自有PostgreSQL、TLS、五服务和gateway。
   Bundle安装及doctor验证完整资源清单hash，失败定位资源路径并拒绝继续。
 * status给出installed/running/gateway_url/services和当前本地登记。插件列表另外查询Runtime。
   start重新发布资源绝对路径，支持应用搬移或覆盖升级，保留数据目录与业务ID。
-  `qq` 是保存的绑定；`qq_connection.connected` 只有本实例拥有的 adapter 进程运行且
-  readiness.ready=true 才成立，不把保存的号码或 QQ 登录状态当作业务连接成功。
+  `qq_accounts` 列出保存的 QQ、适配器配置和连接状态，`native_qq_account` 标识内置登录位置关联的账号。
+  `qq/qq_connection` 为兼容默认账号视图。旧版单账号配置在读取时导入列表，下次保存时持久化，
+  沿用原资源 UUID、适配器身份、历史和现有令牌。连接以自有进程和该 QQ 号码的真实 readiness 为准。
 * stop即使安装未完成也尽力停止可证明属于本实例的组件。正常关闭先提交插件Stopped、
   等待正式Runtime查询所返回持久Host成功停止回执，再停止Host/adapter/QQ和服务。
   本地用户启用意图仍保留，下次start在Host就绪后恢复Running。
@@ -46,28 +48,24 @@ qq-detect/install/start/stop/status/connect/login-view/logout；message-list。
   保存并启用成功后，自动准备AI回复插件、授予精确模型权限并配置 `auto_reply=true`，
   停止固定回复实例。普通文本交给AI，`/remind`等其他命令仍交给相应插件；外部模型调用失败
   保留失败诊断，不重复调用模型或额外发送固定回复来掩盖失败。
-* qq-connect可空对象连接内置QQ已登录实例，或输入 `{account_id,ws_url,token}` 接现有OneBot。
-  URL禁止内嵌秘密与查询字符串；account_id数字。首次连接用官方公共API和离线授权CLI完成
-  账号、适配器与绑定。真实QQ登录/发消息由用户验收。
-  每个 QQ 使用独立的 `product-qq-<账号SHA256>.json` 配置回执；旧 trial-chain 回执只迁移给
-  platform_account_id 相同的账号，防止切换后复用旧账号/适配器资源。
-  显式连接时为管理员及 Control 添加当前 ACCOUNT 的 `message.read`，不改默认角色。
-* qq-logout先持久保存绑定 enabled=false，再停止本实例 adapter，最后重启私有 QQ 回到扫码。
-  停止失败返回原错误，禁用意图仍保留，start 不会重新启动旧 adapter；绑定事实与历史保留。
-  旧账号未退出时连接不同号码返回 `account_switch_requires_logout`。桌面观察到新登录号码后
-  按用户授权自动调用qq-connect；失败只尝试一次并显示重试，退出中的旧在线快照不触发重连。
-* message-list输入方向、状态、conversation_id、limit（1–100，默认50）与cursor，
-  只查询当前保存绑定的资源，通过正式 Control GET messages API获取最近七天记录；
-  不采信调用者传入的 account_id、不读业务库、不在读取时自动授予权限。
-  无绑定返回空页及 qq_not_connected；保留绑定但断开时仍可查询历史。响应补充绑定的
-  QQ号码和当前connected，行内account_id仍是正式Core资源UUID。正文仅留在专用本机视图，
-  不进入诊断导出；完整字段和错误语义以OpenAPI为准。
-* qq-connect在启动adapter前确保一个默认回复模式：无已配置模型时自动导入并启用固定回复，
-  已配置模型时使用AI自动回复。两者通过正式插件生命周期切换，先停止原处理器再启用替代者；
-  替代者失败时停止它并恢复原模式，不同时启用两种普通消息回复。当前QQ号作为self_user_id
-  配置防止自身消息回环，切换账号时更新。启动已有绑定也校准模式。
-  status.reply_mode返回mode/label/ready及可选错误码；ready依据Runtime注册状态与配置Applied，
-  不表示真实QQ对端已收到或外部AI供应商已验证。
+* qq-save-adapter 输入 `{account_id,ws_url,token}` 保存外部 OneBot 配置。QQ 号是账号键，
+  URL 不含内嵌凭据、查询或片段。新增须填令牌，编辑同一个外部账号可留空保留原值。
+  更新配置先停止本账号适配器，保存后保持断开。令牌单独保存在账号私有文件。
+* qq-start-adapter / qq-stop-adapter 输入 `{account_id}`，只启停对应适配器。首次连接经公共 API
+  和离线授权工具创建账号、适配器与绑定。每账号有独立的 `product-qq-<账号SHA256>.json` 回执，
+  旧 trial-chain 回执只迁移给同号码。首次连接为管理员及 Control 授予精确 ACCOUNT 的
+  `message.read`，没有默认角色变更。全局启动恢复启用的适配器，关闭停止所有自有适配器。
+* qq-connect 输入 `{native:true,account_id,automatic}` 接内置 QQ，重新核对在线号码。
+  不同号码返回 `qq_login_mismatch`。自动接入保留同一号码的外部配置和主动断开状态，
+  用户可手动重新接入。兼容空对象接内置 QQ，以及旧的外部保存并连接输入。
+  qq-logout 只关闭内置 QQ 对应的 adapter，再重启私有 QQ 返回二维码。外部账号继续运行。
+* message-list 输入可选 QQ 号码 `account_id`、方向、状态、conversation_id、limit（1–100，
+  默认50）与 cursor。已存账号映射到其 Core UUID，经正式 Control GET messages API 读取
+  最近七天。未知号码返回 `qq_account_not_found`，只有省略账号才用兼容默认值。未完成首连
+  的账号返回空页，已连过的账号断开后仍可查阅。返回顶层 QQ 号码和连接状态。
+* 连接在启动 adapter 前确保默认固定回复或已配置的 AI 回复就绪。切换回复插件先停原模式再启用新
+  模式，失败时恢复旧模式。共享回复插件的 `self_user_ids` 覆盖已配置的机器人号码，
+  避免多个机器人互相回送。入站记录仍照常保存。状态以 Runtime 注册和配置 Applied 为准。
 * qq-login-view和admin-password仅显式本地请求返回秘密，禁止记录响应到日志/诊断。
 
 ## 授权与短期父委托

@@ -36,6 +36,9 @@ const ACTIONS: &[&str] = &[
     "qq-connect",
     "qq-login-view",
     "qq-logout",
+    "qq-save-adapter",
+    "qq-start-adapter",
+    "qq-stop-adapter",
     "message-list",
 ];
 

@@ -3,10 +3,11 @@
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const names = {overview:'总览',qq:'QQ 接入',messages:'消息记录',plugins:'插件',models:'模型服务',diagnostics:'诊断与日志',backup:'备份与设置'};
-const actionNames = {status:'读取状态',install:'安装本机运行环境',start:'启动服务',stop:'停止服务',doctor:'运行环境检查',diagnostics:'导出诊断报告',backup:'创建备份',restore:'恢复备份','trust-ca':'信任本机证书','plugin-import':'安装插件','plugin-enable':'启动插件','plugin-disable':'停止插件','plugin-uninstall':'卸载插件','plugin-config':'保存插件配置','model-config':'保存模型配置','qq-detect':'检测 QQ 组件','qq-install':'下载并准备 QQ 组件','qq-start':'启动 QQ 登录','qq-stop':'停止 QQ 组件','qq-logout':'退出 QQ 并重新准备扫码','message-list':'读取消息记录','qq-connect':'连接 QQ 账号','qq-status':'检查 QQ 状态','qq-login-view':'读取登录二维码','admin-password':'读取初始管理员密码','plugin-list':'读取插件状态'};
+const actionNames = {status:'读取状态',install:'安装本机运行环境',start:'启动服务',stop:'停止服务',doctor:'运行环境检查',diagnostics:'导出诊断报告',backup:'创建备份',restore:'恢复备份','trust-ca':'信任本机证书','plugin-import':'安装插件','plugin-enable':'启动插件','plugin-disable':'停止插件','plugin-uninstall':'卸载插件','plugin-config':'保存插件配置','model-config':'保存模型配置','qq-detect':'检测 QQ 组件','qq-install':'下载并准备 QQ 组件','qq-start':'启动 QQ 登录','qq-stop':'停止 QQ 组件','qq-logout':'退出 QQ 并重新准备扫码','message-list':'读取消息记录','qq-connect':'连接 QQ 账号','qq-save-adapter':'保存适配器配置','qq-start-adapter':'连接账号适配器','qq-stop-adapter':'断开账号适配器','qq-status':'检查 QQ 状态','qq-login-view':'读取登录二维码','admin-password':'读取初始管理员密码','plugin-list':'读取插件状态'};
 const builtinMeta = {'local-reply':{name:'固定回复',icon:'↩',description:'验证消息收发闭环，收到文本后发送确认回复。'},'ai-reply':{name:'AI 回复',icon:'✦',description:'通过模型网关回复消息，模型服务和密钥可稍后配置。'},reminder:{name:'定时提醒',icon:'◷',description:'通过任务调度服务创建提醒，并在到期时发送消息。'}};
-const model = {page:'overview',info:null,status:null,qq:null,plugins:null,busy:false,busyAt:0,doctor:null,latestPath:null,messages:{items:[],nextCursor:'',loaded:false,loading:false,error:null,older:false,filters:{direction:'all',status:'',conversation_id:''},updatedAt:null}};
-const qqAuto={attemptedAccount:null,pending:false,suspended:false,pauseReason:'自动接入已暂停，等待退出完成及新的登录状态。',logoutPending:false,awaitingReset:false,blockedAccount:null,error:null};
+const emptyMessageState = () => ({items:[],nextCursor:'',loaded:false,loading:false,error:null,older:false,filters:{direction:'all',status:'',conversation_id:''},updatedAt:null});
+const model = {page:'overview',info:null,status:null,qq:null,plugins:null,busy:false,busyAt:0,doctor:null,latestPath:null,messageAccount:null,messages:emptyMessageState()};
+const qqAuto={attemptedAccount:null,pending:false,suspended:false,pauseReason:'自动接入已暂停，等待退出完成及新的登录状态。',logoutPending:false,awaitingReset:false,blockedAccount:null,expectedAccount:null,error:null};
 let pendingProduct=Promise.resolve();
 const invokeNative = (command,args={}) => {
   if (!window.__TAURI__?.core?.invoke) return Promise.reject(new Error('桌面连接不可用，请从 KiaraBot 应用打开此界面。'));
@@ -24,6 +25,17 @@ const heading = (title,subtitle,eyebrow,actions='') => `<div class="page-heading
 const dataList = (value) => `<details class="details"><summary>查看详细结果</summary><pre>${esc(JSON.stringify(value,null,2))}</pre></details>`;
 const phaseNames = {not_installed:'尚未安装',preparing:'准备中',resources_verified:'资源已检查',secrets_ready:'密钥已准备',cluster_ready:'数据库已准备',databases_ready:'数据结构已初始化',identity_ready:'身份已初始化',published:'配置已发布',complete:'安装完成',blocked:'安装受阻',unknown_outcome:'需要检查上次操作'};
 const qqNames = {not_installed:'尚未准备',stopped:'已停止',starting:'正在启动',awaiting_login:'等待扫码',online:'已登录',failed:'需要处理'};
+
+function qqAccounts() {
+  const status=model.status;
+  return status?.qq_accounts ?? (status?.qq?.account_id?[{...status.qq,connection:status.qq_connection}]:[]);
+}
+function messageAccount() {
+  const accounts=qqAccounts();
+  if(accounts.some(row=>row.account_id===model.messageAccount))return model.messageAccount;
+  const preferred=model.status?.qq?.account_id;
+  return accounts.find(row=>row.account_id===preferred)?.account_id ?? accounts[0]?.account_id ?? null;
+}
 
 function feedback(message,code='',error=false) {
   const element=$('#feedback');
@@ -69,7 +81,9 @@ async function refresh(render=true) {
     if(model.info.operation) return;
     const result=await invokeNative('product_action',{action:'status',payload:{}});
     if(result.ok) {
+      const previousMessageAccount=messageAccount();
       model.status=result.data;
+      if(previousMessageAccount!==messageAccount())model.messages=emptyMessageState();
       $('#live-state').textContent=model.status.running?'服务运行中':model.status.installed?'服务已停止':'待首次安装';
       $('#updated-at').textContent=`最后检查 ${new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',second:'2-digit'})}`;
     } else {
@@ -79,7 +93,8 @@ async function refresh(render=true) {
     }
     $('#version').textContent=`v${model.info.version}`;
     if(model.status?.installed){await readQQStatus();observedQQ=true;}
-    if(!render&&model.page==='qq')updateQQAccount();
+    if(!render&&model.page==='qq'){updateQQAccount();updateQQAccounts();}
+    if(!render&&model.page==='messages')updateMessageAccountOptions();
     if(render||(model.page==='overview'&&model.status?.installed&&!document.activeElement?.matches('input,textarea,select')))renderPage();
   }catch(error){feedback('无法连接桌面运行环境',String(error?.message||error),true);renderPage();}
   finally{model.refreshing=false;if(observedQQ)maybeAutoConnect();}
@@ -102,7 +117,7 @@ function renderOverview() {
   if(!installed) {
     html+=`<section class="card" id="setup"><div class="card-title"><div><h2>首次设置</h2><p class="subtitle">创建本机管理员，并准备独立的数据库与服务环境。</p></div>${badge(phaseNames[status?.phase]||'等待设置',status?.phase==='blocked'?'warn':'')}</div><form id="install-form"><div class="two-column"><label class="field">管理员账号<input value="administrator" readonly autocomplete="username"><small>此账号用于登录本机业务面板。</small></label><label class="field">管理员密码<input id="install-password" type="password" minlength="8" maxlength="128" placeholder="至少 8 个字符，留空则自动生成" autocomplete="new-password"><small>密码仅保存在本机私有环境，不上传。</small></label></div>${status?.phase==='blocked'||status?.phase==='unknown_outcome'?'<label class="inline-checkbox"><input type="checkbox" id="retry-blocked">我已查看诊断，允许重新核对并继续未完成的安装步骤。</label>':''}<div class="actions"><button class="button primary" type="submit" data-action-submit>安装本机环境</button>${button('先检查环境','doctor')}</div></form></section>`;
   }
-  html+=`<div class="stats"><article class="stat"><span class="stat-icon">◈</span><div><p class="stat-label">服务状态</p><p class="stat-value">${status?`${ready} / ${services.length||5} 就绪`:'尚未确认'}</p></div></article><article class="stat"><span class="stat-icon">⌁</span><div><p class="stat-label">QQ 账号</p><p class="stat-value">${esc(status?.qq_connection?.connected?`已连接 ${status.qq_connection.account_id||'账号待确认'}`:model.qq?.login?.online?`已登录 ${model.qq.login.self_id||'账号待确认'} · 未连接`:'未连接')}</p></div></article><article class="stat"><span class="stat-icon">◇</span><div><p class="stat-label">已安装插件</p><p class="stat-value">${status?`${activePlugins.length} 个插件`:'尚未确认'}</p></div></article></div>`;
+  html+=`<div class="stats"><article class="stat"><span class="stat-icon">◈</span><div><p class="stat-label">服务状态</p><p class="stat-value">${status?`${ready} / ${services.length||5} 就绪`:'尚未确认'}</p></div></article><article class="stat"><span class="stat-icon">⌁</span><div><p class="stat-label">QQ 账号</p><p class="stat-value">${esc(status?.qq_accounts?.some(row=>row.connection?.connected)?`${status.qq_accounts.filter(row=>row.connection?.connected).length} 个已连接`:status?.qq_connection?.connected?`已连接 ${status.qq_connection.account_id||'账号待确认'}`:model.qq?.login?.online?`已登录 ${model.qq.login.self_id||'账号待确认'} · 未连接`:'未连接')}</p></div></article><article class="stat"><span class="stat-icon">◇</span><div><p class="stat-label">已安装插件</p><p class="stat-value">${status?`${activePlugins.length} 个插件`:'尚未确认'}</p></div></article></div>`;
   if(installed)html+=renderReplyMode();
   html+=`<div class="section-heading"><h2>服务组件</h2><span>状态来自本机健康检查</span></div><section class="services">${serviceCard('identity','身份服务','会话、凭据与访问授权')}${serviceCard('runtime','运行时','消息处理与插件调度')}${serviceCard('scheduler','任务调度','定时任务与可靠触发')}${serviceCard('model','模型网关','统一模型调用与用量')}${serviceCard('control','控制服务','管理界面与业务接口')}<article class="service"><div class="service-top"><h3>插件宿主</h3>${badge(status?.host?.running?'已启动':activePlugins.length?'等待启动':'按需启动',status?.host?.running?'ok':'')}</div><p>独立进程管理插件生命周期</p></article></section>`;
   html+=`<div class="section-heading"><h2>接下来，你可以</h2><span>按需启用，随时调整</span></div><div class="steps"><article class="step"><span class="step-number">1</span><div><h3>接入 QQ 账号</h3><p>准备连接组件，完成扫码登录。</p><button class="button ghost" data-page="qq">前往接入 →</button></div></article><article class="step"><span class="step-number">2</span><div><h3>检查回复模式</h3><p>登录后默认启用固定回复，配置 AI 后由 AI 接管。</p><button class="button ghost" data-page="plugins">浏览插件 →</button></div></article><article class="step"><span class="step-number">3</span><div><h3>连接模型服务</h3><p>填写模型配置，启用 AI 回复。</p><button class="button ghost" data-page="models">配置模型 →</button></div></article></div>`;
@@ -117,11 +132,19 @@ async function readQQStatus() {
   const offline=login?.online===false||['awaiting_login','stopped','not_installed'].includes(model.qq?.state);
   if(offline){qqAuto.attemptedAccount=null;qqAuto.error=null;}
   if(qqAuto.awaitingReset&&!qqAuto.logoutPending&&(offline||(login?.online===true&&login.self_id&&String(login.self_id)!==qqAuto.blockedAccount))){qqAuto.suspended=false;qqAuto.awaitingReset=false;}
+  if(!qqAuto.suspended&&qqAuto.expectedAccount&&login?.online&&login.self_id&&
+     login.self_id!==qqAuto.expectedAccount&&$('#modal').open&&$('#modal').dataset.kind==='qq-login'){
+    $('#modal').close();
+    $('#modal-body').replaceChildren();
+  }
 }
 function maybeAutoConnect() {
   const account=String(model.qq?.login?.self_id||'');
   if(model.qq?.login?.online!==true||!/^\d+$/.test(account)||!model.status?.running||model.busy||qqAuto.pending||qqAuto.suspended||qqAuto.attemptedAccount===account)return;
-  const connection=model.status.qq_connection;
+  if(qqAuto.expectedAccount&&qqAuto.expectedAccount!==account)return;
+  const saved=qqAccounts().find(row=>row.account_id===account);
+  if(model.status.qq_accounts&&saved&&(!saved.managed_native||saved.auto_connect===false))return;
+  const connection=saved?.connection||model.status.qq_connection;
   if(connection?.connected===true&&String(connection.account_id)===account&&model.status.reply_mode?.ready===true){qqAuto.attemptedAccount=account;return;}
   connectLoggedInQQ();
 }
@@ -129,13 +152,14 @@ async function connectLoggedInQQ(manual=false) {
   if(model.busy||qqAuto.pending)return;
   const account=String(model.qq?.login?.self_id||'');
   if(model.qq?.login?.online!==true||!/^\d+$/.test(account))return;
+  if(qqAuto.expectedAccount&&qqAuto.expectedAccount!==account)return;
   if(manual){qqAuto.suspended=false;qqAuto.awaitingReset=false;}
   qqAuto.attemptedAccount=account;qqAuto.pending=true;qqAuto.error=null;
   if($('#modal').open&&$('#modal').dataset.kind==='qq-login'){$('#modal').close();$('#modal-body').replaceChildren();}
   updateQQAccount();
   try {
-    const result=await act('qq-connect',{}, {quiet:true});
-    if(result?.ok)feedback('QQ 已接入，回复模式以当前状态为准。',result.code);
+    const result=await act('qq-connect',{native:true,account_id:account,automatic:!manual}, {quiet:true});
+    if(result?.ok){qqAuto.expectedAccount=null;feedback('QQ 已接入，回复模式以当前状态为准。',result.code);}
     else qqAuto.error=result?.code||'qq_connect_failed';
   } finally {qqAuto.pending=false;updateQQAccount();}
 }
@@ -149,32 +173,65 @@ function renderQQAccount() {
   const login=qq?.login;
   const loggedIn=login?.online===true;
   const account=loggedIn?login.self_id:'';
-  const connection=model.status?.qq_connection;
+  const saved=qqAccounts().find(row=>row.account_id===account);
+  const external=Boolean(model.status?.qq_accounts&&saved&&!saved.managed_native);
+  const paused=saved?.auto_connect===false;
+  const unexpected=Boolean(loggedIn&&qqAuto.expectedAccount&&qqAuto.expectedAccount!==account);
+  const connection=model.status?.qq_accounts
+    ? qqAccounts().find(row=>row.account_id===account&&row.managed_native)?.connection
+    : model.status?.qq_connection;
   const connected=connection?.connected===true;
   const mismatch=loggedIn&&connected&&account&&connection.account_id&&String(account)!==String(connection.account_id);
   return `<div class="card-title"><h2>当前账号与连接</h2>${badge(connected?'适配器已连接':'适配器未连接',connected?'ok':'warn')}</div>
-    <div class="account-summary"><div><span class="stat-label">本机 QQ 登录</span><strong>${esc(loggedIn?`已登录 · QQ ${account||'号码待确认'}`:qqNames[qq?.state]||'登录状态未知')}</strong>${loggedIn&&login.nickname?`<span>${esc(login.nickname)}</span>`:''}</div><div><span class="stat-label">正在收发的 QQ</span><strong>${esc(connected?`QQ ${connection.account_id||'号码待确认'}`:'尚未连接')}</strong><span>${esc(connection?.code||'等待连接检查')}</span></div></div>
-    ${model.status?.qq?.account_id?`<p class="subtitle">保存的绑定：QQ ${esc(model.status.qq.account_id)}（保存配置不代表当前已连接）</p>`:''}
-    <div class="note ${!connected||mismatch?'warn':''}">${qqAuto.suspended?esc(qqAuto.pauseReason):qqAuto.pending?'已检测到登录，正在接入并准备回复插件…':qqAuto.error?`自动接入失败：${esc(qqAuto.error)}。请检查服务后点击“重试接入”。`:mismatch?'已检测到不同 QQ，正在切换接入账号。':connected?'适配器已就绪。可从另一个 QQ 发送消息，检查当前回复模式与消息记录。':loggedIn?(model.status?.running?'已检测到登录，工作台将自动接入。':'启动本机服务后，工作台将自动接入当前 QQ。'):'先启动登录并扫码；取得 QQ 号码后将自动接通收发。'}</div>
+    <div class="account-summary"><div><span class="stat-label">本机 QQ 登录</span><strong>${esc(loggedIn?`已登录 · QQ ${account||'号码待确认'}`:qqNames[qq?.state]||'登录状态未知')}</strong>${loggedIn&&login.nickname?`<span>${esc(login.nickname)}</span>`:''}</div><div><span class="stat-label">本机登录的适配器</span><strong>${esc(connected?`QQ ${connection.account_id||'号码待确认'}`:'尚未连接')}</strong><span>${esc(connection?.code||'等待连接检查')}</span></div></div>
+    ${!model.status?.qq_accounts&&model.status?.qq?.account_id?`<p class="subtitle">保存的绑定：QQ ${esc(model.status.qq.account_id)}（保存配置不代表当前已连接）</p>`:''}
+    <div class="note ${!connected||mismatch?'warn':''}">${unexpected?`本次选择了 QQ ${esc(qqAuto.expectedAccount)}。请在账号列表启动对应账号的扫码切换。`:qqAuto.suspended?esc(qqAuto.pauseReason):qqAuto.pending?'已检测到登录，正在接入并准备回复插件…':qqAuto.error?`自动接入失败：${esc(qqAuto.error)}。请检查服务后点击“重试接入”。`:external?'此账号已配置外部 OneBot。改用内置 NapCat 会替换此账号的适配器。':paused?'此账号的适配器已断开，可手动重新接入。':mismatch?'已检测到不同 QQ，正在切换接入账号。':connected?'适配器已就绪。可从另一个 QQ 发送消息，检查当前回复模式与消息记录。':loggedIn?(model.status?.running?'已检测到登录，工作台将自动接入。':'启动本机服务后，工作台将自动接入当前 QQ。'):'先启动登录并扫码；取得 QQ 号码后将自动接通收发。'}</div>
     ${renderReplyMode()}
     <ol class="login-steps"><li>${loggedIn?'已完成':'待完成'} · 扫码登录</li><li>${connected?'已完成':'待完成'} · 自动接入</li><li>发送消息验证当前回复模式</li></ol>
-    <div class="actions">${button('启动登录','qq-start')}${button('显示二维码','qq-login-view')}${button(qqAuto.error?'重试接入':'重新接入','qq-connect','primary',loggedIn&&account?'':'disabled')}${button('退出并切换 QQ','qq-logout','danger')}</div>
+    <div class="actions">${button('启动登录','qq-start')}${button('显示二维码','qq-login-view')}${button(external?'改用内置 NapCat':qqAuto.error?'重试接入':'重新接入','qq-connect','primary',loggedIn&&account&&!unexpected?'':'disabled')}${button('退出并切换 QQ','qq-logout','danger')}</div>
     <p class="subtitle">切换账号会断开适配器，退出本机私有 QQ 会话并重新显示二维码。账号文件保留；新的扫码登录成功后会自动接入。</p>
     ${qq?.code?`<div class="note warn">${esc(qq.code)}${qq.message?`<br>${esc(qq.message)}`:''}</div>`:''}`;
 }
 function updateQQAccount() {
   const element=$('#qq-account-status');
-  if(element){element.innerHTML=renderQQAccount();if(model.busy)element.querySelectorAll('button').forEach(button=>{button.disabled=true;});}
+  if(!element)return;
+  const next=renderQQAccount();
+  if(element.dataset.rendered!==next){element.innerHTML=next;element.dataset.rendered=next;}
+  if(model.busy)element.querySelectorAll('button').forEach(button=>{button.disabled=true;});
 }
 function renderQQ() {
   const content=renderQQComponent();
-  return content.replace('<div class="two-column">',`<section class="card" id="qq-account-status" aria-live="polite">${renderQQAccount()}</section><div class="two-column">`);
+  return content.replace('<div class="two-column">',`<section class="card"><div class="card-title"><h2>QQ 账号</h2></div><div id="qq-accounts-list">${renderQQAccounts()}</div></section><section class="card" id="qq-account-status" aria-live="polite">${renderQQAccount()}</section><div class="two-column">`);
+}
+function renderQQAccounts() {
+  const accounts=qqAccounts();
+  if(!accounts.length)return '<p class="subtitle">尚无账号。扫描本机登录二维码，或添加已有 OneBot 服务。</p>';
+  return accounts.map(row=>{
+    const connected=row.connection?.connected===true;
+    const status=connected?'已连接':row.enabled?'连接未就绪':row.resource_id?'已断开':'已保存';
+    const account=esc(row.account_id);
+    const canConnect=model.status?.running&&(!row.managed_native||(model.qq?.login?.online&&String(model.qq.login.self_id)===row.account_id));
+    return `<article class="account-row"><div><strong>QQ ${account}</strong> ${badge(status,connected?'ok':'warn')}<p class="subtitle">${row.managed_native?'内置 NapCat · 本机扫码':'外部 OneBot V11'}${row.enabled&&!connected&&row.connection?.code?` · ${esc(row.connection.code)}`:''}</p></div><div class="actions">
+      <button class="button compact" data-history-account="${account}">消息记录</button>
+      ${row.managed_native?'':`<button class="button compact" data-edit-adapter="${account}">编辑适配器</button>`}
+      ${connected?`<button class="button compact" data-action="qq-stop-adapter" data-account="${account}">断开</button>`:
+        `${row.managed_native&&!canConnect?`<button class="button compact" data-action="qq-logout" data-account="${account}">扫码切换</button>`:
+        `<button class="button compact" data-action="qq-start-adapter" data-account="${account}" ${canConnect?'':'disabled'}>连接</button>`}${row.enabled?`<button class="button compact" data-action="qq-stop-adapter" data-account="${account}">停止重连</button>`:''}`}
+      </div></article>`;
+  }).join('');
+}
+function updateQQAccounts() {
+  const list=$('#qq-accounts-list');
+  if(!list||model.busy||list.contains(document.activeElement))return;
+  const next=renderQQAccounts();
+  if(list.dataset.rendered!==next){list.innerHTML=next;list.dataset.rendered=next;}
+
 }
 function renderQQComponent() {
   const qq=model.qq;
   const state=qq?.state;
   return heading('接入你的 QQ','登录由你完成，连接与运行状态由工作台照看。','CONNECT YOUR ACCOUNT',button('刷新连接状态','qq-status'))+
-    `<div class="two-column"><section class="card"><div class="card-title"><h2>本机 QQ 组件</h2>${badge(qqNames[state]||'尚未检测',state==='online'?'ok':state==='failed'?'bad':state==='awaiting_login'?'warn':'')}</div><p>检测已有组件；缺失时联网下载到 KiaraBot 的私有环境。不会覆盖你的日常 QQ 安装。</p><div class="note">首次下载需要网络和一定时间。NapCat 使用固定版本社区归档并校验内容。请先安装并启动本机服务，再完成 QQ 接入。</div><div class="actions">${button('检测组件','qq-detect')}${button('下载 / 准备组件','qq-install','primary')}</div><div class="actions wide-actions"><button class="button ghost" data-open="qq">打开 QQ 管理页面 ↗</button>${button('停止组件','qq-stop','ghost')}</div>${qq?.code?`<div class="note warn">${esc(qq.code)}${qq.message?`<br>${esc(qq.message)}`:''}</div>`:''}${qq?dataList(qq):''}</section><section class="card"><div class="card-title"><h2>连接已有 OneBot</h2>${badge('可替换适配器')}</div><p>已有兼容的 OneBot V11 服务时，可直接填写连接信息。连接测试不会主动发送聊天消息。</p><form id="qq-form"><label class="field">机器人 QQ 号码<input name="account_id" inputmode="numeric" pattern="[0-9]+" placeholder="输入已登录的 QQ 号码" required></label><label class="field">WebSocket 地址<input name="ws_url" type="url" placeholder="ws://127.0.0.1:3001" required><small>地址由你的 OneBot 服务提供。</small></label><label class="field">访问令牌<input name="token" type="password" autocomplete="off" placeholder="填写 OneBot Access Token"><small>提交后清空，只保存在本机私有配置。</small></label><button class="button primary" type="submit">保存并连接</button></form></section></div><section class="card"><h3>如何验证消息闭环</h3><button class="button" data-page="messages">查看消息记录 →</button><p class="subtitle">登录后默认启用固定回复；配置 AI 后由 AI 接管。从另一个 QQ 账号发送测试消息。若未收到回复，先检查 QQ 登录状态、适配器连接与插件运行状态，再到「诊断与日志」导出报告。</p><div class="note">真实 QQ 的登录、风控验证与最终收发测试由你执行。页面会区分“已配置”“已登录”和“已连接”，不会以进程启动代替真实消息验收。</div></section>`;
+    `<div class="two-column"><section class="card"><div class="card-title"><h2>本机 QQ 组件</h2>${badge(qqNames[state]||'尚未检测',state==='online'?'ok':state==='failed'?'bad':state==='awaiting_login'?'warn':'')}</div><p>检测已有组件；缺失时联网下载到 KiaraBot 的私有环境。不会覆盖你的日常 QQ 安装。</p><div class="note">首次下载需要网络和一定时间。NapCat 使用固定版本社区归档并校验内容。请先安装并启动本机服务，再完成 QQ 接入。</div><div class="actions">${button('检测组件','qq-detect')}${button('下载 / 准备组件','qq-install','primary')}</div><div class="actions wide-actions"><button class="button ghost" data-open="qq">打开 QQ 管理页面 ↗</button>${button('停止组件','qq-stop','ghost')}</div>${qq?.code?`<div class="note warn">${esc(qq.code)}${qq.message?`<br>${esc(qq.message)}`:''}</div>`:''}${qq?dataList(qq):''}</section><section class="card"><div class="card-title"><h2>添加或编辑 OneBot 适配器</h2>${badge('可替换适配器')}</div><p>每个 QQ 使用自己的 WebSocket 地址和令牌。保存后在对应账号行点击“连接”。</p><form id="qq-form"><label class="field">机器人 QQ 号码<input name="account_id" inputmode="numeric" pattern="[0-9]{5,20}" placeholder="输入已登录的 QQ 号码" required></label><label class="field">WebSocket 地址<input name="ws_url" type="url" placeholder="ws://127.0.0.1:3001" required><small>地址由你的 OneBot 服务提供。</small></label><label class="field">访问令牌<input name="token" type="password" autocomplete="off" placeholder="填写 OneBot Access Token"><small>新账号必填。编辑已保存的外部适配器时，留空保留原令牌。</small></label><button class="button primary" type="submit">保存适配器</button><button class="button" type="reset">清空表单</button></form></section></div><section class="card"><h3>如何验证消息闭环</h3><button class="button" data-page="messages">查看消息记录 →</button><p class="subtitle">登录后默认启用固定回复；配置 AI 后由 AI 接管。从另一个 QQ 账号发送测试消息。若未收到回复，先检查 QQ 登录状态、适配器连接与插件运行状态，再到「诊断与日志」导出报告。</p><div class="note">真实 QQ 的登录、风控验证与最终收发测试由你执行。页面会区分“已配置”“已登录”和“已连接”，不会以进程启动代替真实消息验收。</div></section>`;
 }
 const messageStates={received:['已收到','ok'],accepted:['等待发送','warn'],dispatched:['发送中','warn'],succeeded:['发送成功','ok'],failed:['发送失败','bad'],expired:['已过期','bad'],cancelled:['已取消',''],unknown:['结果未知','warn']};
 function messageCard(item) {
@@ -187,26 +244,63 @@ function messageCard(item) {
   const media=segments.filter(s=>s.type!=='text').map(s=>`[${({image:'图片',record:'语音',audio:'音频',video:'视频',file:'文件',mention:'提及',at:'提及',reply:'回复引用',face:'表情'})[s.type]||s.type||'附件'}]${s.text?' '+s.text:''}`).join(' ');
   return `<article class="message-card" data-record-id="${esc(item.id)}"><div class="message-meta"><strong>${received?'↓ 收到':'↑ 发送'}</strong>${badge(state[0],state[1])}<time>${esc(time)}</time></div><p class="message-route">${({PRIVATE:'私聊',GROUP:'群聊',CHANNEL:'频道'})[item.conversation?.type]||'会话'} ${esc(item.conversation?.id)}${item.sender_id?` · 发送者 ${esc(item.sender_id)}`:''}</p><div class="message-text">${esc(text||(!media?'（无文本内容）':''))}</div>${item.truncated?'<p class="note warn">内容已截断，仅展示保留的部分。</p>':''}${media?`<p class="message-media">${esc(media)}</p>`:''}${item.error_code?`<p class="message-error">错误：${esc(item.error_code)}</p>`:''}<details class="details"><summary>定位信息</summary><dl class="message-ids">${[['记录',item.id],['账号资源',item.account_id],['平台消息',item.platform_message_id],['事件',item.event_id],['动作',item.action_id],['执行结果',item.execution_outcome]].filter(([,v])=>v).map(([k,v])=>`<dt>${k}</dt><dd>${esc(v)}</dd>`).join('')}</dl></details></article>`;
 }
+function renderMessageSources(items) {
+  const groups=new Map();
+  for(const item of items) {
+    const type=String(item.conversation?.type||'').toUpperCase();
+    const id=item.conversation?.id||'';
+    const key=JSON.stringify([type,id]);
+    if(!groups.has(key))groups.set(key,{type,id,items:[]});
+    groups.get(key).items.push(item);
+  }
+  return [...groups.values()].map(group=>{
+    const source=({PRIVATE:'私聊 · QQ',GROUP:'群聊 · 群号',CHANNEL:'频道'})[group.type]||'其他会话';
+    return `<section class="message-source"><h3>${esc(source)} ${esc(group.id)}</h3>${group.items.map(messageCard).join('')}</section>`;
+  }).join('');
+}
+function messageAccountOptions() {
+  const selected=messageAccount();
+  return qqAccounts().map(row=>`<option value="${esc(row.account_id)}" ${row.account_id===selected?'selected':''}>QQ ${esc(row.account_id)}</option>`).join('')||'<option value="">尚无 QQ 账号</option>';
+}
+function updateMessageAccountOptions() {
+  const select=$('#message-account');
+  if(!select)return;
+  const options=messageAccountOptions();
+  if(select.dataset.rendered!==options){select.innerHTML=options;select.dataset.rendered=options;}
+  select.disabled=!messageAccount();
+}
+async function selectMessageAccount(account) {
+  model.messageAccount=account;
+  model.messages=emptyMessageState();
+  renderPage();
+  await readMessages();
+}
 function renderMessageResults() {
   const state=model.messages;
-  return `${state.error?`<div class="note warn" role="alert">读取失败：${esc(state.error)}。${state.loaded?'以下保留上次读取的记录。':'尚未取得消息记录。'}<button class="button compact" data-messages="refresh">重试</button></div>`:''}<p class="subtitle" id="message-refresh-state">${state.loading?'正在读取…':state.updatedAt?`最后读取 ${esc(state.updatedAt)} · ${state.older?'正在查看较早记录，自动刷新已暂停':'每 5 秒刷新；编辑筛选条件时暂停'}`:'等待读取'}</p>${state.items.length?`<div class="message-list">${state.items.map(messageCard).join('')}</div>`:state.loaded&&!state.error?'<div class="empty-state"><h2>暂无符合条件的记录</h2><p>确认账号已连接后，从另一个 QQ 发送测试消息，或调整筛选条件。</p></div>':''}${state.nextCursor?`<button class="button" data-messages="more" ${state.loading?'disabled':''}>加载更早的记录</button>`:''}`;
+  return `${state.error?`<div class="note warn" role="alert">读取失败：${esc(state.error)}。${state.loaded?'以下保留上次读取的记录。':'尚未取得消息记录。'}<button class="button compact" data-messages="refresh">重试</button></div>`:''}<p class="subtitle" id="message-refresh-state">${state.loading?'正在读取…':state.updatedAt?`最后读取 ${esc(state.updatedAt)} · ${state.older?'正在查看较早记录，自动刷新已暂停':'每 5 秒刷新；编辑筛选条件时暂停'}`:'等待读取'}</p>${state.items.length?`<div class="message-list">${renderMessageSources(state.items)}</div>`:state.loaded&&!state.error?'<div class="empty-state"><h2>暂无符合条件的记录</h2><p>确认账号已连接后，从另一个 QQ 发送测试消息，或调整筛选条件。</p></div>':''}${state.nextCursor?`<button class="button" data-messages="more" ${state.loading?'disabled':''}>加载更早的记录</button>`:''}`;
 }
 function updateMessageResults(){const element=$('#message-results');if(element)element.innerHTML=`<p class="subtitle">${esc(model.messages.accountId?`当前查询：QQ ${model.messages.accountId}`:'尚无绑定账号')} · ${model.messages.connected?'适配器已连接':'适配器未连接'}</p>`+renderMessageResults();document.querySelectorAll('[data-messages], #message-filters button[type="submit"]').forEach(button=>{button.disabled=model.messages.loading||model.busy;});}
 function renderMessages() {
   const filters=model.messages.filters;
   const options=(entries,value)=>entries.map(([id,label])=>`<option value="${id}" ${id===value?'selected':''}>${label}</option>`).join('');
   return heading('每次收发，都有记录。','查看收到的消息、发出的回复与实际执行结果。','MESSAGE HISTORY','<button class="button" data-messages="refresh">刷新最新记录</button>')+
-    `<div class="note">记录范围为最近 7 天，从适配器连接成功后接收或提交的消息开始，不包含连接前的 QQ 历史。发送中与结果未知均不代表发送成功；媒体仅显示类型与文本。</div><section class="card"><form id="message-filters" class="message-filters"><label class="field">方向<select name="direction">${options([['all','全部方向'],['received','收到'],['sent','发送']],filters.direction)}</select></label><label class="field">状态<select name="status">${options([['','全部状态'],...Object.entries(messageStates).map(([k,v])=>[k,v[0]])],filters.status)}</select></label><label class="field">会话编号<input name="conversation_id" value="${esc(filters.conversation_id)}" placeholder="精确匹配会话编号" maxlength="256" autocomplete="off"></label><button class="button primary" type="submit">应用筛选</button></form><div id="message-results" aria-live="polite">${renderMessageResults()}</div></section>`;
+    `<div class="note">记录范围为最近 7 天，从适配器连接成功后接收或提交的消息开始，不包含连接前的 QQ 历史。发送中与结果未知均不代表发送成功；媒体仅显示类型与文本。</div><section class="card"><form id="message-filters" class="message-filters"><label class="field">QQ 账号<select id="message-account" ${messageAccount()?'':'disabled'}>${messageAccountOptions()}</select></label><label class="field">方向<select name="direction">${options([['all','全部方向'],['received','收到'],['sent','发送']],filters.direction)}</select></label><label class="field">状态<select name="status">${options([['','全部状态'],...Object.entries(messageStates).map(([k,v])=>[k,v[0]])],filters.status)}</select></label><label class="field">会话编号<input name="conversation_id" value="${esc(filters.conversation_id)}" placeholder="精确匹配会话编号" maxlength="256" autocomplete="off"></label><button class="button primary" type="submit">应用筛选</button></form><div id="message-results" aria-live="polite">${renderMessageResults()}</div></section>`;
 }
 async function readMessages(mode='refresh') {
   const state=model.messages;
-  if(model.busy||model.refreshing||state.loading)return;
+  if(model.busy||state.loading||(mode==='auto'&&model.refreshing))return;
   if(mode==='auto'&&(state.older||$('#modal').open||document.hidden||document.activeElement?.matches('input,textarea,select')||$('#message-results details[open]')||model.page!=='messages'))return;
   const cursor=mode==='more'?state.nextCursor:'';
   if(mode==='more'&&!cursor)return;
   state.loading=true;updateMessageResults();
   try {
-    const result=await invokeNative('product_action',{action:'message-list',payload:{...state.filters,limit:50,cursor}});
+    const account=messageAccount();
+    if(account)model.messageAccount=account;
+    const payload={...state.filters,limit:50,cursor};
+    if(account&&model.status?.qq_accounts)payload.account_id=account;
+    const result=await invokeNative('product_action',{action:'message-list',payload});
+    if(state!==model.messages)return;
+    if(payload.account_id&&result.ok&&result.data?.account_id!==payload.account_id)throw new Error('message_account_mismatch');
     if(!result.ok)throw new Error(`${result.code||'message_list_failed'}${result.message?' · '+result.message:''}`);
     if(!Array.isArray(result.data?.items))throw new Error('message_list_invalid_response');
     state.accountId=result.data.account_id;state.connected=result.data.connected===true;
@@ -215,7 +309,7 @@ async function readMessages(mode='refresh') {
     state.nextCursor=result.data.next_cursor||'';state.loaded=true;state.error=null;state.older=Boolean(cursor);
     state.updatedAt=new Date().toLocaleTimeString('zh-CN');
   } catch(error){state.error=String(error.message||error);}
-  finally{state.loading=false;updateMessageResults();}
+  finally{state.loading=false;if(state===model.messages)updateMessageResults();}
 }
 function renderPlugins() {
   const plugins=(model.plugins?.plugins||model.status?.plugins||[]).filter((item)=>!item.uninstalled);
@@ -267,14 +361,23 @@ async function navigate(page) {
   if(page==='plugins'&&!model.busy){const result=await act('plugin-list',{}, {quiet:true,noRefresh:true});if(result?.ok){model.plugins=result.data;renderPage();}}
 }
 function wireForms(){
+  $('#message-account')?.addEventListener('change',event=>selectMessageAccount(event.target.value));
   $('#message-filters')?.addEventListener('submit',async(event)=>{event.preventDefault();if(model.messages.loading)return;model.messages.filters=Object.fromEntries(new FormData(event.target));await readMessages();});
   $('#install-form')?.addEventListener('submit',async(event)=>{event.preventDefault();const password=$('#install-password').value;const retry=$('#retry-blocked');if(retry&&!retry.checked){feedback('请先查看诊断，并确认允许核对未完成的安装。','install_blocked',true);return;}const payload={};if(password)payload.password=password;if(retry)payload.retry_blocked=true;$('#install-password').value='';const result=await act('install',payload);if(result?.ok)feedback('本机环境已安装。点击“启动服务”继续。');});
-  $('#qq-form')?.addEventListener('submit',async(event)=>{event.preventDefault();if(model.busy)return;const payload=Object.fromEntries(new FormData(event.target));event.target.elements.token.value='';qqAuto.suspended=true;qqAuto.awaitingReset=false;qqAuto.pauseReason='已选择手动 OneBot 连接，私有 QQ 自动接入已暂停。';await act('qq-connect',payload);});
+  $('#qq-form')?.addEventListener('submit',async event=>{
+    event.preventDefault();
+    if(model.busy)return;
+    const payload=Object.fromEntries(new FormData(event.target));
+    event.target.elements.token.value='';
+    if(model.status?.qq_accounts)await act('qq-save-adapter',payload);
+    else await act('qq-connect',payload);
+  });
   $('#model-form')?.addEventListener('submit',async(event)=>{event.preventDefault();const payload=Object.fromEntries(new FormData(event.target));event.target.elements.api_key.value='';const result=await act('model-config',payload);if(result?.ok)feedback('模型配置已保存，回复模式切换结果请查看 QQ 接入页。');});
 }
 async function handleAction(action,payload={}) {
   if(action==='qq-logout'){
     if(model.busy||qqAuto.pending)return;
+    qqAuto.expectedAccount=payload.account_id??null;
     qqAuto.suspended=true;qqAuto.logoutPending=true;qqAuto.awaitingReset=false;
     qqAuto.pauseReason='自动接入已暂停，等待退出完成及新的登录状态。';
     qqAuto.blockedAccount=String(model.qq?.login?.self_id||'');qqAuto.attemptedAccount=null;qqAuto.error=null;
@@ -301,7 +404,7 @@ async function handleAction(action,payload={}) {
   else if(action==='admin-password')showModal('初始管理员密码',`<p class="dialog-note">账号：${esc(result.data.username||'administrator')}。此密码仅在本次窗口中显示，请勿分享。</p><code class="password-display">${esc(result.data.password)}</code><button class="button full" data-close-modal>已记录，关闭</button>`);
   else if(action==='qq-login-view'){
     const data=result.data;const qr=typeof data.qrcode_data_url==='string'&&/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(data.qrcode_data_url)?`<img class="qr-image" src="${esc(data.qrcode_data_url)}" alt="QQ 登录二维码">`:'<p class="dialog-note">暂无可显示的二维码。请确认 QQ 组件已启动，或打开 QQ 管理页面完成登录。</p>';
-    showModal('扫码登录 QQ',`<p class="dialog-note">使用手机 QQ 扫码并完成验证。工作台检测到登录号码后会自动接入并准备回复，无需再次点击连接。未配置 AI 时使用固定回复，配置 AI 后由 AI 接管。</p>${qr}${data.webui_password?`<p class="dialog-note">QQ 管理页面密码（仅本机显示）</p><code class="password-display">${esc(data.webui_password)}</code>`:''}<div class="actions"><button class="button" data-open="qq">打开管理页面 ↗</button><button class="button primary" data-close-modal>完成</button></div>`);
+    showModal('扫码登录 QQ',`<p class="dialog-note">${qqAuto.expectedAccount?`请用 QQ ${esc(qqAuto.expectedAccount)} 扫码并完成验证。`:'使用手机 QQ 扫码并完成验证。'}登录成功后自动接入并准备回复。</p>${qr}${data.webui_password?`<details class="details"><summary>查看本机管理密码</summary><code class="password-display">${esc(data.webui_password)}</code></details>`:''}<div class="actions"><button class="button" data-open="qq">打开管理页面 ↗</button><button class="button primary" data-close-modal>完成</button></div>`);
     $('#modal').dataset.kind='qq-login';
   }
 }
@@ -317,6 +420,17 @@ async function pickFile(kind){
 document.addEventListener('click',async(event)=>{
   const target=event.target.closest('button');if(!target)return;
   if(target.hasAttribute('data-close-modal')){hideModal();return;}
+  if(target.dataset.historyAccount){
+    model.messageAccount=target.dataset.historyAccount;
+    model.messages=emptyMessageState();
+    await navigate('messages');return;
+  }
+  if(target.dataset.editAdapter){
+    const row=qqAccounts().find(item=>item.account_id===target.dataset.editAdapter);
+    const form=$('#qq-form');
+    if(row&&form){form.reset();form.elements.account_id.value=row.account_id;form.elements.ws_url.value=row.ws_url||'';form.elements.ws_url.focus();}
+    return;
+  }
   if(target.dataset.messages){await readMessages(target.dataset.messages);return;}
   if(target.dataset.page){await navigate(target.dataset.page);return;}
   if(target.dataset.scroll){document.getElementById(target.dataset.scroll)?.scrollIntoView({behavior:'smooth'});return;}
@@ -325,7 +439,7 @@ document.addEventListener('click',async(event)=>{
   if(target.dataset.builtin){await handleAction('plugin-import',{builtin:target.dataset.builtin});model.plugins=null;await navigate('plugins');return;}
   if(target.dataset.pluginAction){const action=target.dataset.pluginAction;const id=target.dataset.id;if(action==='plugin-uninstall'){showModal('卸载插件','<p class="dialog-note">插件将先停止，再从当前安装中卸载。历史记录保留在业务服务中。</p><div class="actions"><button class="button danger" id="uninstall-go">确认卸载</button><button class="button" data-close-modal>取消</button></div>');$('#uninstall-go').onclick=async()=>{hideModal();await handleAction(action,{id});await navigate('plugins');};}else{await handleAction(action,{id});await navigate('plugins');}return;}
   if(target.dataset.config){const id=target.dataset.config;showModal('插件配置','<p class="dialog-note">填写插件支持的键值配置。值必须是字符串；服务返回实际应用状态。</p><form id="config-form"><label class="field">配置（JSON 对象）<textarea id="config-values" spellcheck="false">{\n  \n}</textarea></label><button class="button primary" type="submit">保存配置</button></form>');$('#config-form').onsubmit=async(event)=>{event.preventDefault();let values;try{values=JSON.parse($('#config-values').value);if(!values||Array.isArray(values)||typeof values!=='object'||Object.values(values).some((value)=>typeof value!=='string'))throw new Error();}catch{feedback('配置必须是字符串键值组成的 JSON 对象。','config_invalid',true);return;}hideModal();const result=await act('plugin-config',{id,values});if(result?.ok){feedback('配置已保存',result.data.plugin?.apply_state||result.data.apply_state||'请查看插件实际应用状态');await navigate('plugins');}};return;}
-  if(target.dataset.action){await handleAction(target.dataset.action);}
+  if(target.dataset.action){await handleAction(target.dataset.action,target.dataset.account?{account_id:target.dataset.account}:{});}
 });
 $('#refresh').onclick=async()=>{await refresh();if(model.page==='messages')await readMessages();};
 $('#open-panel').onclick=()=>invokeNative('open_destination',{destination:'panel'}).then((result)=>{if(!result.ok)feedback(result.message,result.code,true);}).catch((error)=>feedback('无法打开业务面板',String(error),true));

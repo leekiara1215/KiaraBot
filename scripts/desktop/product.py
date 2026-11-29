@@ -48,7 +48,8 @@ ACTIONS = frozenset(('status', 'install', 'start', 'stop', 'doctor', 'diagnostic
                     'plugin-import', 'plugin-enable', 'plugin-disable', 'plugin-uninstall',
                     'plugin-config', 'model-config', 'qq-detect', 'qq-install',
                     'qq-start', 'qq-stop', 'qq-status', 'qq-connect', 'qq-login-view',
-                    'qq-logout', 'message-list'))
+                    'qq-logout', 'qq-save-adapter', 'qq-start-adapter', 'qq-stop-adapter',
+                    'message-list'))
 READ_ACTIONS = frozenset(('status', 'doctor', 'diagnostics', 'admin-password',
                          'plugin-list', 'qq-detect', 'qq-status', 'qq-login-view', 'message-list'))
 MAX_REQUEST = 1024 * 1024
@@ -67,6 +68,12 @@ def text(value, name, *, maximum=4096, required=True):
         return ''
     if not isinstance(value, str) or (required and not value) or len(value) > maximum or '\0' in value:
         raise ProductError('input_invalid', '%s is invalid' % name)
+    return value
+
+
+def qq_number(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{5,20}', value):
+        raise ProductError('input_invalid', '请输入有效的 QQ 号码。')
     return value
 
 
@@ -161,10 +168,34 @@ class Product:
         self._client = None
 
     def registry(self):
-        return private_json(self.path, {'schema': 1, 'plugins': [], 'qq': None})
+        document = private_json(self.path, {'schema': 1, 'plugins': [], 'qq': None})
+        if 'qq_accounts' not in document:
+            legacy = document.get('qq')
+            document['qq_accounts'] = {legacy['account_id']: legacy} if legacy else {}
+            if legacy and legacy.get('managed_native'):
+                document['native_qq_account'] = legacy['account_id']
+        return document
 
     def save(self, document):
         lm.write_private_json(self.path, document)
+
+    def save_qq_account(self, document, qq, *, default=False):
+        account = qq['account_id']
+        document['qq_accounts'][account] = qq
+        if default or not document.get('qq') or document['qq']['account_id'] == account:
+            document['qq'] = qq
+        self.save(document)
+
+    def qq_account(self, document, account):
+        account = qq_number(account)
+        try:
+            return document['qq_accounts'][account]
+        except KeyError:
+            raise ProductError('qq_account_not_found', '当前工作台没有保存这个 QQ 账号。') from None
+
+    def public_qq_account(self, qq):
+        return {key: qq[key] for key in ('account_id', 'resource_id', 'adapter_instance_id',
+                'ws_url', 'managed_native', 'enabled', 'auto_connect') if key in qq}
 
     def client(self):
         if self._client is None:
@@ -194,6 +225,11 @@ class Product:
     def status(self, payload=None):
         current = state.InstallState.load(self.layout.state_file)
         observed = supervisor.Supervisor(self.layout).status()
+        document = self.registry()
+        accounts = document['qq_accounts']
+        default = document.get('qq')
+        account_rows = [dict(self.public_qq_account(row), connection=self.qq_connection(row))
+                        for _, row in sorted(accounts.items())]
         result = {'installed': bool(current and current.is_complete()),
                   'phase': current.phase if current else 'not_installed',
                   'running': bool(observed.get('running')),
@@ -201,10 +237,13 @@ class Product:
                   'gateway_url': (observed.get('endpoints') or {}).get('gateway_url'),
                   'services': observed.get('services', {}),
                   'postgres': observed.get('postgres'), 'gateway': observed.get('gateway'),
-                  'plugins': self.registry()['plugins'], 'qq': self.registry().get('qq'),
+                  'plugins': document['plugins'], 'qq': self.public_qq_account(default) if default else None,
+                  'qq_accounts': account_rows, 'native_qq_account': document.get('native_qq_account'),
                   'limits': ['真实 QQ 收发与付费模型由用户验收', '单机内测，未公证签名']}
         result['delegations'] = delegations.status(self.layout)
-        result['qq_connection'] = self.qq_connection()
+        result['qq_connection'] = next((row['connection'] for row in account_rows
+                                        if row['account_id'] == (default or {}).get('account_id')),
+                                       self.qq_connection({}))
         result['reply_mode'] = self.reply_mode_status(running=result['running'])
         if self.layout.config_file('host').is_file():
             result['host'] = host.HostProcess(messaging.Installation(self.layout.data_dir)).status()
@@ -247,15 +286,21 @@ class Product:
             for item in self.registry()['plugins']:
                 if not item.get('uninstalled'):
                     self.ensure_plugin_configuration(item)
-        qq = self.registry().get('qq')
-        if qq and qq.get('enabled', True):
+        enabled = [row for row in self.registry()['qq_accounts'].values() if row.get('enabled', True)]
+        if enabled:
+            self.ensure_reply_mode()
+        result['adapters'] = {}
+        for qq in enabled:
+            account = qq['account_id']
             try:
                 if qq.get('managed_native'):
                     result['native_qq'] = self.qq('start', {})
-                self.ensure_reply_mode()
-                result['adapter'] = self.start_adapter(qq)
+                    if not self.native_login_matches(result['native_qq'], account):
+                        result['adapters'][account] = {'running': False, 'code': 'qq_login_required'}
+                        continue
+                result['adapters'][account] = self.start_adapter(qq)
             except Exception as error:
-                result['adapter'] = {'running': False, 'code': getattr(error, 'code', 'adapter_start_failed')}
+                result['adapters'][account] = {'running': False, 'code': getattr(error, 'code', 'adapter_start_failed')}
         result['delegations'] = delegations.start(self.layout)
         result['gateway_url'] = self.layout.load_endpoints()['gateway_url']
         return result
@@ -277,9 +322,9 @@ class Product:
             existing_host = host.HostProcess(messaging.Installation(self.layout.data_dir))
             if existing_host.running():
                 attempt('plugins', self.pause_plugins)
-        qq = self.registry().get('qq')
-        if qq:
-            attempt('adapter', lambda: self.adapter_process(qq).stop())
+        for qq in self.registry()['qq_accounts'].values():
+            if qq.get('adapter_instance_id'):
+                attempt('adapter-' + qq['account_id'], lambda: self.adapter_process(qq).stop())
         attempt('native_qq', lambda: self.qq('stop', {}))
         if self.layout.installation_file.is_file():
             process = host.HostProcess(messaging.Installation(self.layout.data_dir))
@@ -543,8 +588,8 @@ class Product:
         peer = {'certificate_sha256': config.certificate_sha256(self.layout.openssl,
                     self.layout.tls('runtime.pem')), 'instance_id': item['instance_id'],
                 'installation_id': item['id'], 'permissions': ['task.read', 'task.schedule']}
-        qq = self.registry().get('qq')
-        if qq: peer['account_id'] = qq['resource_id']
+        bound = [row['resource_id'] for row in self.registry()['qq_accounts'].values() if row.get('resource_id')]
+        if len(bound) == 1: peer['account_id'] = bound[0]
         selected['runtime_peers'] = [peer]
         stack = supervisor.Supervisor(self.layout)
         stack._stop_service('scheduler')
@@ -644,9 +689,17 @@ class Product:
         installation = messaging.Installation(self.layout.data_dir)
         cfg = adapter.AdapterConfig.from_installation(installation,
             adapter_instance_id=qq['adapter_instance_id'], account_id=qq['resource_id'],
-            onebot_ws_url=qq['ws_url'], onebot_token_file=self.layout.secret('onebot-token'),
+            onebot_ws_url=qq['ws_url'], onebot_token_file=self.qq_token_file(qq),
             onebot_self_id=qq['account_id'])
         return adapter.AdapterProcess(cfg)
+
+    def qq_token_file(self, qq):
+        if qq.get('managed_native'):
+            from native_qq import NativeQQ
+            return NativeQQ(self.layout).onebot_token_file
+        if qq.get('has_account_token'):
+            return self.layout.secret('onebot-token-' + qq_number(qq['account_id']))
+        return self.layout.secret('onebot-token')  # beta.2 binding
 
     def start_adapter(self, qq):
         process = self.adapter_process(qq)
@@ -655,11 +708,12 @@ class Product:
         result = process.wait_ready()
         return {'status': process.status(), 'readiness': result}
 
-    def qq_connection(self):
-        qq = self.registry().get('qq')
+    def qq_connection(self, qq=None):
+        if qq is None:
+            qq = self.registry().get('qq')
         result = {'connected': False, 'account_id': qq.get('account_id') if qq else None,
                   'code': 'qq_not_connected', 'readiness': {}}
-        if not qq or not qq.get('enabled', True):
+        if not qq or not qq.get('adapter_instance_id') or not qq.get('enabled', True):
             return result
         try:
             process = self.adapter_process(qq)
@@ -688,17 +742,25 @@ class Product:
     def logout_qq(self, payload):
         self.require_installed()
         document = self.registry()
-        qq = document.get('qq')
+        qq = document['qq_accounts'].get(document.get('native_qq_account'))
         if qq:
-            # Persist the disabled intent first; a later start must not reconnect
-            # the old identity after a failed/interrupted logout.
-            qq['enabled'] = False
-            self.save(document)
-            self.adapter_process(qq).stop()
+            self.disconnect_qq(document, qq, auto_connect=True)
         from native_qq import NativeQQ
         result = NativeQQ(self.layout).logout()
-        result['connection'] = self.qq_connection()
+        result['connection'] = self.qq_connection(qq or {})
         return result
+
+    def stop_native_qq(self, payload):
+        document = self.registry()
+        qq = document['qq_accounts'].get(document.get('native_qq_account'))
+        if qq:
+            self.disconnect_qq(document, qq, auto_connect=True)
+        return self.qq('stop', payload)
+
+    @staticmethod
+    def native_login_matches(native, account):
+        login = native.get('login', {})
+        return login.get('online') is True and login.get('self_id') == account
 
     def message_list(self, payload):
         self.require_installed()
@@ -713,11 +775,13 @@ class Product:
             raise ProductError('input_invalid', 'Message page size must be 1–100')
         conversation = text(payload.get('conversation_id') or '', 'conversation_id', maximum=256, required=False)
         cursor = text(payload.get('cursor') or '', 'cursor', maximum=8192, required=False)
-        qq = self.registry().get('qq')
-        connection = self.qq_connection()
-        if not qq:
+        document = self.registry()
+        account = payload.get('account_id')
+        qq = self.qq_account(document, account) if account is not None else document.get('qq')
+        if not qq or not qq.get('resource_id'):
             return {'items': [], 'next_cursor': '', 'retention_days': 7,
-                    'connected': False, 'account_id': None, 'code': 'qq_not_connected'}
+                    'connected': False, 'account_id': account, 'code': 'qq_not_connected'}
+        connection = self.qq_connection(qq)
         values = {'direction': direction, 'limit': str(limit)}
         if status: values['status'] = status
         if conversation: values['conversation_id'] = conversation
@@ -782,8 +846,12 @@ class Product:
                 self.set_plugin({'id': replacement['id']}, True)
             _, replacement = self.plugin_item(replacement['id'])
             values = dict(replacement.get('last_applied_values', {}))
-            account = (self.registry().get('qq') or {}).get('account_id', '')
-            values['self_user_id'] = account
+            if previous and previous['id'] != replacement['id'] and previous['plugin_type_id'] == selected:
+                values.update(previous.get('last_applied_values', {}))
+            # Ignore messages from configured bot accounts to prevent reply loops.
+            accounts = sorted(self.registry()['qq_accounts'])
+            values['self_user_id'] = ''
+            values['self_user_ids'] = ','.join(accounts)
             if ai:
                 values.update({'model': self.registry()['model_id'], 'auto_reply': True})
                 principal = self.ensure_plugin_identity(replacement)
@@ -814,47 +882,121 @@ class Product:
                         '回复模式切换未完成，旧模式未自动恢复；请检查插件状态后重试。') from original
             raise
 
+    def save_qq_adapter(self, payload):
+        self.require_installed()
+        account = qq_number(payload.get('account_id'))
+        ws_url = text(payload.get('ws_url'), 'ws_url', maximum=2048)
+        try:
+            parsed = urllib.parse.urlsplit(ws_url)
+            valid = (parsed.scheme in ('ws', 'wss') and parsed.hostname and
+                     parsed.username is None and parsed.password is None and
+                     '?' not in ws_url and '#' not in ws_url and
+                     not any(char.isspace() for char in ws_url) and parsed.port != 0)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ProductError('input_invalid', '请输入不含凭据、查询参数或片段的 WebSocket 地址。')
+        token = text(payload.get('token', ''), 'token', maximum=512, required=False)
+        if any(char.isspace() for char in token):
+            raise ProductError('input_invalid', '访问令牌不能包含空白。')
+        document = self.registry()
+        old = document['qq_accounts'].get(account, {})
+        if not token and (not old or old.get('managed_native')):
+            raise ProductError('input_invalid', '请填写这个 OneBot 服务的访问令牌。')
+        if not old and len(document['qq_accounts']) >= 126:
+            raise ProductError('qq_account_limit', '已达到工作台的 QQ 账号上限。')
+        if old.get('adapter_instance_id'):
+            self.stop_qq_adapter({'account_id': account})
+            document = self.registry()
+        qq = dict(old, account_id=account, ws_url=ws_url, managed_native=False,
+                  enabled=False, auto_connect=False)
+        if token:
+            qq['has_account_token'] = True
+            lm.write_private_file(self.qq_token_file(qq), token)
+        if document.get('native_qq_account') == account:
+            document.pop('native_qq_account')
+        self.save_qq_account(document, qq)
+        return {'qq': self.public_qq_account(qq)}
+
+    def stop_qq_adapter(self, payload):
+        self.require_installed()
+        document = self.registry()
+        qq = self.qq_account(document, payload.get('account_id'))
+        self.disconnect_qq(document, qq)
+        return {'qq': self.public_qq_account(qq), 'connection': self.qq_connection(qq)}
+
+    def disconnect_qq(self, document, qq, *, auto_connect=False):
+        qq['enabled'] = False
+        qq['auto_connect'] = auto_connect
+        self.save_qq_account(document, qq)
+        if qq.get('adapter_instance_id'):
+            self.adapter_process(qq).stop()
+
+    def start_qq_adapter(self, payload):
+        self.require_installed()
+        qq = self.qq_account(self.registry(), payload.get('account_id'))
+        if qq.get('managed_native'):
+            return self.connect_qq({'native': True, 'account_id': qq['account_id']})
+        return self.provision_qq_adapter(qq)
+
+    def provision_qq_adapter(self, qq):
+        account = qq['account_id']
+        if not qq.get('adapter_instance_id'):
+            helper = self.account_provisioner(account)
+            resource_id = helper.ensure_account(account)
+            adapter_id, _ = helper.ensure_adapter_identity()
+            helper.ensure_recipients(resource_id, adapter_id)
+            helper.ensure_grants({'account': resource_id}, 'beta-account')
+            self.grant([('RESOURCE_ACCOUNT', resource_id, ('message.read',))])
+            helper.ensure_adapter_binding(resource_id, adapter_id)
+            qq.update(resource_id=resource_id, adapter_instance_id=adapter_id)
+        document = self.registry()
+        self.save_qq_account(document, qq, default=qq.get('managed_native', False))
+        reply = self.ensure_reply_mode()
+        try:
+            result = self.start_adapter(qq)
+        except adapter.AdapterError:
+            if not qq['enabled']:
+                self.adapter_process(qq).stop()
+            raise
+        qq['enabled'] = True
+        self.save_qq_account(self.registry(), qq)
+        return {'qq': self.public_qq_account(qq), 'adapter': result, 'reply_mode': reply}
+
     def connect_qq(self, payload):
         self.require_installed()
-        managed_native = not bool(payload.get('account_id'))
-        if managed_native:
-            from native_qq import NativeQQ
-            native = NativeQQ(self.layout).status()
-            if not (native.get('login') or {}).get('online'):
-                raise ProductError('qq_login_required', 'Complete QQ login before connecting')
-            payload = {'account_id': str(native['login']['self_id']),
-                       'ws_url': native['onebot_ws_url'],
-                       'token': lm.read_private_file(Path(native['onebot_token_file'])).strip()}
-        account = text(payload.get('account_id'), 'account_id', maximum=20)
-        if not account.isdigit():
-            raise ProductError('input_invalid', 'QQ account must be numeric')
-        ws_url = text(payload.get('ws_url'), 'ws_url', maximum=2048)
-        parsed = urllib.parse.urlsplit(ws_url)
-        if parsed.scheme not in ('ws', 'wss') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
-            raise ProductError('input_invalid', 'Use a WebSocket URL without credentials or query parameters')
-        token = text(payload.get('token'), 'token', maximum=512)
+        account = payload.get('account_id')
+        if account is not None and payload.get('native') is not True:
+            self.save_qq_adapter(payload)
+            return self.start_qq_adapter({'account_id': account})
+
+        native = self.qq('status', {})
+        actual = native.get('login', {}).get('self_id')
+        if not actual or not self.native_login_matches(native, actual):
+            raise ProductError('qq_login_required', '请先在本机完成 QQ 扫码登录。')
+        if account is not None and qq_number(account) != actual:
+            raise ProductError('qq_login_mismatch', '本机当前登录的 QQ 与请求接入的账号不同。')
         document = self.registry()
-        old = document.get('qq')
-        if old and old['account_id'] != account and old.get('enabled', True):
-            raise ProductError('account_switch_requires_logout', '先退出当前 QQ，再连接另一个账号。')
-        helper = self.account_provisioner(account)
-        resource_id = helper.ensure_account(account)
-        adapter_id, _ = helper.ensure_adapter_identity()
-        helper.ensure_recipients(resource_id, adapter_id)
-        helper.ensure_grants({'account': resource_id}, 'beta-account')
-        self.grant([('RESOURCE_ACCOUNT', resource_id, ('message.read',))])
-        helper.ensure_adapter_binding(resource_id, adapter_id)
-        if old:
-            self.adapter_process(old).stop()
-        lm.write_private_file(self.layout.secret('onebot-token'), token)
-        qq = {'account_id': account, 'resource_id': resource_id,
-              'adapter_instance_id': adapter_id, 'ws_url': ws_url, 'managed_native': managed_native,
-              'enabled': True}
-        document['qq'] = qq
-        self.save(document)
-        reply = self.ensure_reply_mode()
-        delegations.start(self.layout)
-        return {'qq': qq, 'adapter': self.start_adapter(qq), 'reply_mode': reply}
+        active = document.get('native_qq_account')
+        previous = document['qq_accounts'].get(active)
+        if previous and active != actual and previous.get('enabled', True):
+            raise ProductError('account_switch_requires_logout', '请先退出内置 QQ，再接入另一个账号。')
+        old = document['qq_accounts'].get(actual, {})
+        if old and not old.get('managed_native') and payload.get('automatic') is True:
+            raise ProductError('qq_adapter_already_configured', '该 QQ 已配置外部 OneBot，请手动选择是否改用本机登录。')
+        if old.get('auto_connect') is False and payload.get('automatic') is True:
+            raise ProductError('qq_auto_connect_paused', '该账号已断开，请手动重新接入。')
+        if not old and len(document['qq_accounts']) >= 126:
+            raise ProductError('qq_account_limit', '已达到工作台的 QQ 账号上限。')
+        ws_url = native['onebot_ws_url']
+        if old.get('adapter_instance_id') and (not old.get('managed_native') or old.get('ws_url') != ws_url):
+            self.stop_qq_adapter({'account_id': actual})
+            document = self.registry()
+        qq = dict(old, account_id=actual, managed_native=True, ws_url=ws_url, auto_connect=True)
+        qq['enabled'] = bool(old.get('enabled') and old.get('managed_native') and old.get('ws_url') == ws_url)
+        document['native_qq_account'] = actual
+        self.save_qq_account(document, qq, default=True)
+        return self.provision_qq_adapter(qq)
 
     def qq(self, action, payload):
         from native_qq import NativeQQ
@@ -929,6 +1071,9 @@ class Product:
                              for item in self.registry()['plugins']]
         qq = self.registry().get('qq')
         status['qq'] = {'configured': bool(qq)}
+        status['qq_accounts'] = {'configured_count': len(status['qq_accounts'])}
+        status.pop('native_qq_account', None)
+        status['qq_connection'].pop('account_id', None)
         result = {'schema': 1, 'created_at': int(time.time()), 'status': status,
                   'doctor': self.doctor({}), 'plugin_failures': self.plugin_failure_summaries()}
         path = self.layout.data_dir / 'diagnostics' / ('diagnostics-%d.json' % int(time.time()))
@@ -1111,7 +1256,9 @@ class Product:
                   'plugin-import': self.import_plugin, 'plugin-list': self.plugin_list,
                   'plugin-uninstall': self.uninstall_plugin, 'plugin-config': self.plugin_config,
                   'model-config': self.model_config, 'qq-connect': self.connect_qq,
-                  'qq-logout': self.logout_qq, 'message-list': self.message_list,
+                  'qq-save-adapter': self.save_qq_adapter, 'qq-start-adapter': self.start_qq_adapter,
+                  'qq-stop-adapter': self.stop_qq_adapter,
+                  'qq-stop': self.stop_native_qq, 'qq-logout': self.logout_qq, 'message-list': self.message_list,
                   'backup': self.backup, 'restore': self.restore}
         if action in direct:
             return direct[action](payload)

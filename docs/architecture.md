@@ -162,6 +162,11 @@ control/api       ← panel
 
 **Adapter 模型**（`adapters/nonebot/`）：NoneBot2 + OneBot V11 正向 WS 连接 NapCat；事件映射为 `EventEnvelope`，Action 执行前写本地 action journal，平台 retcode 映射为稳定 `ErrorCode`（限频/权限/不存在/上游故障），断线后按原事件 ID 重发 outbox 并在新连接代次重新注册。适配器的实现类型/版本/能力来自已认证注册信息，服务端校验实例身份与账号绑定，不能根据实例 ID/名称推测实现类型，也不能把能力声明当权限授予。未来原生适配器复用同一 `AdapterBridge`，无需修改 Core。
 
+桌面按 QQ 管理适配器。每个号码绑定自己的 Core ACCOUNT、适配器身份、凭据和进程，多个
+外部 OneBot 可并行接入。历史查询使用选中账号的现有精确权限，界面按会话来源分组。
+内置 NapCat 会话由 Launcher 管理，当前提供一个扫码位置。以后不同私有会话可向同一
+账号接入流程提供已校验号码和 OneBot 端点，见[内置 QQ 多开分析](modules/desktop-qq.md#内置-qq-多开分析)。
+
 ## 9. 模型调用：两次事务与 streaming
 
 调用链：插件 → PluginBridge `HostRequest.model_chat` / `model_stream_start` → Runtime（准入、委托与在线授权）→ Model `Chat`/`ChatStream` → HTTP Provider。Control 的管理面调用不携带插件正文，也不读取 Provider 密钥。模型调用分两次本地事务：

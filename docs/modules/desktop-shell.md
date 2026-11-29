@@ -43,10 +43,10 @@ IPC。TLS 校验不关闭；面板通过显式信任步骤使用本实例 CA。
 
 ### QQ 账号、连接与切换
 
-QQ 页分别展示 `qq-status` 返回的 `login.online/self_id/nickname`（当前私有 QQ 登录）、
-产品 `status.qq.account_id`（保存的绑定）和 `status.qq_connection.connected/account_id/code`
-（适配器当前连接）。绑定配置、进程存活或扫码成功均不等于收发已连接。总览同步显示真实
-连接账号或“已登录、未连接”。页面每 5 秒更新账号卡片，不覆盖用户正在编辑的 OneBot 表单。
+QQ 页使用 `status.qq_accounts` 展示 QQ 账号、适配器类型和真实连接状态，并提供按账号查看
+消息记录的入口。已有 OneBot 可以独立保存、连接和断开，分别使用 `qq-save-adapter`、
+`qq-start-adapter`、`qq-stop-adapter`。本机登录卡片显示 QQ 号码、昵称和该账号适配器状态。
+总览显示已连接账号数。状态刷新保留正在输入的 OneBot 表单。
 
 用户扫码后，桌面检测到 `online=true` 且具有真实数字 QQ 号码，会自动调用 `qq-connect`。
 默认固定回复插件由产品后端准备；配置 AI 后切换为 AI 回复。桌面分别展示
@@ -61,13 +61,14 @@ QQ 页分别展示 `qq-status` 返回的 `login.online/self_id/nickname`（当�
 不会把失败当成已退出，也不会继续展示旧二维码或自动重试写操作。
 点击退出时立即暂停自动接入；退出成功后必须先观察到未登录或不同账号，才允许新登录
 触发自动接入，旧在线快照不能接回刚退出的账号。退出失败保持暂停，用户可重试退出或
-明确点击重新接入。停止 QQ 组件也暂停自动接入，再次主动启动登录会恢复。用户明确填写外部 OneBot
-连接时暂停私有 QQ 自动接入，避免轮询覆盖手动选择。
+明确点击重新接入。停止本机组件或手动断开账号会暂停对应账号自动接入。
+同一号码已有外部配置时，扫码不会自动覆盖，用户可以明确选择改用内置 NapCat。
 
 ### 消息记录
 
-固定白名单 `message-list` 输入为 `{direction, status, conversation_id, limit, cursor}`，
-产品后端委托正式 Control API 查询保存绑定账号的消息，桌面不访问业务存储。默认每页
+固定白名单 `message-list` 输入为 `{account_id, direction, status, conversation_id, limit, cursor}`，
+账号从账号行或消息页下拉框选取，切换后清除原记录、筛选及游标，并忽略旧请求返回。
+产品后端委托正式 Control API 查询所选账号的消息。默认每页
 50 条、最新在前；可按收到/发送、状态、精确会话编号筛选，使用服务返回的不透明游标加载
 较早记录。查询范围为最近 7 天，从适配器连接后接收或提交的消息开始，不补拉 QQ 旧历史。
 
@@ -75,6 +76,7 @@ QQ 页分别展示 `qq-status` 返回的 `login.online/self_id/nickname`（当�
 `succeeded` 发送成功、`failed` 发送失败、`expired` 已过期、`cancelled` 已取消和
 `unknown` 结果未知；其他状态显示未知，不推断成功。消息卡片包含方向、时间、账号、会话、
 发送者、正文、媒体类型、错误码和可展开的记录/事件/动作/平台消息标识。
+按「会话类型 + 会话号」分组展示已加载的消息，相同的私聊号码与群号仍各自分组。
 会话类型按契约 `PRIVATE/GROUP/CHANNEL` 显示私聊/群聊/频道；行内 `account_id` 是 Core
 资源标识，仅放定位信息，QQ 号码使用产品查询响应的顶层账号。`truncated=true` 明确
 显示内容已截断，避免误认为完整消息。

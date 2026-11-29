@@ -218,8 +218,9 @@ def message_event(message_id, text, group_id=TRIAL_GROUP_ID, user_id=TRIAL_USER_
 class FakeOneBot:
     """Loopback OneBot V11 forward WebSocket platform in a dedicated asyncio thread."""
 
-    def __init__(self, token_file):
+    def __init__(self, token_file, self_id=FAKE_SELF_ID):
         self.token = Path(token_file).read_text(encoding="utf-8").strip()
+        self.self_id = str(self_id)
         self.calls = []
         self.connections = 0
         self.port = 0
@@ -249,7 +250,7 @@ class FakeOneBot:
             self.connections += 1
             self._sockets.append(socket)
             await socket.send(json.dumps({
-                "time": int(time.time()), "self_id": int(FAKE_SELF_ID),
+                "time": int(time.time()), "self_id": int(self.self_id),
                 "post_type": "meta_event", "meta_event_type": "lifecycle",
                 "sub_type": "connect"}))
             try:
@@ -278,12 +279,11 @@ class FakeOneBot:
         except Exception:  # noqa: BLE001 - surfaced to the caller via start()
             self._ready.set()
 
-    @staticmethod
-    def _answer(call):
+    def _answer(self, call):
         kind = call.get("action")
         echo = call.get("echo")
         if kind == "get_login_info":
-            data = {"user_id": int(FAKE_SELF_ID), "nickname": "fake-onebot"}
+            data = {"user_id": int(self.self_id), "nickname": "fake-onebot"}
         elif kind == "get_status":
             data = {"online": True, "good": True}
         elif kind == "get_version_info":

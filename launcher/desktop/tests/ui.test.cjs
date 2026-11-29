@@ -159,13 +159,66 @@ test('already ready account is observed once and later plugin changes do not cau
   try{await tick();assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,0);document.querySelector('[data-page="qq"]').click();await tick();status.reply_mode.ready=false;intervals.find(t=>t.delay===5000).callback();await tick();assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,0);}finally{dom.window.close();}
 });
 
-test('explicit external OneBot connection is not overwritten by private QQ auto-connect',async()=>{
-  let online=false;
-  const {dom,document,calls,intervals}=setup(readyStatus,{'qq-status':async()=>ok({state:online?'online':'awaiting_login',login:{online,self_id:'22222'}}),'qq-connect':async()=>{online=true;return ok({});}});
-  try{await tick();document.querySelector('[data-page="qq"]').click();await tick();const form=document.querySelector('#qq-form');form.elements.account_id.value='55555';form.elements.ws_url.value='ws://127.0.0.1:3001';form.dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));await tick();intervals.find(t=>t.delay===5000).callback();await tick();const connects=calls.filter(c=>c.args.action==='qq-connect');assert.equal(connects.length,1);assert.equal(connects[0].args.payload.account_id,'55555');assert.match(document.querySelector('#qq-account-status').textContent,/已选择手动 OneBot/);}finally{dom.window.close();}
+test('a scanned QQ cannot overwrite its external adapter automatically',async()=>{
+  const account={account_id:'22222',managed_native:false,enabled:true,connection:{connected:true}};
+  const {dom,document,calls}=setup({...readyStatus,qq_accounts:[account]},{
+    'qq-status':async()=>ok({state:'online',login:{online:true,self_id:'22222'}})});
+  try {
+    await tick();
+    document.querySelector('[data-page="qq"]').click();await tick();
+    assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,0);
+    assert.match(document.querySelector('#qq-accounts-list').textContent,/外部 OneBot/);
+  } finally {dom.window.close();}
+});
+
+test('switching account resets earlier rows and cursor, and groups equal IDs by source type',async()=>{
+  const accounts=['12345','67890'].map(account_id=>({account_id,connection:{connected:true}}));
+  const requests=[];
+  const {dom,document}=setup({...readyStatus,qq_accounts:accounts},{
+    'message-list':async(payload)=>{
+      requests.push(payload);
+      return ok({account_id:payload.account_id,next_cursor:'opaque-'+payload.account_id,items:
+        payload.account_id==='12345'?[item('first-only')]:
+          ['PRIVATE','GROUP'].map(type=>item(type,'received',{conversation:{type,id:'99999'}}))});
+    }});
+  try {
+    await tick();
+    document.querySelector('[data-page="messages"]').click();await tick();
+    assert.ok(document.querySelector('[data-record-id="first-only"]'));
+    const select=document.querySelector('#message-account');
+    select.value='67890';
+    select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));await tick();
+    assert.equal(document.querySelector('[data-record-id="first-only"]'),null);
+    assert.match(document.querySelector('#message-results').textContent,/当前查询：QQ 67890/);
+    assert.deepEqual([...document.querySelectorAll('.message-source h3')].map(x=>x.textContent),
+                     ['私聊 · QQ 99999','群聊 · 群号 99999']);
+    assert.equal(requests[1].account_id,'67890');
+    assert.equal(requests[1].cursor,'');
+  } finally {dom.window.close();}
 });
 
 test('canonical uppercase message segments render text once and translate media types',async()=>{
   const {dom,document}=setup(readyStatus,{'message-list':async()=>ok({items:[item('canonical','received',{text:'canonical body',segments:[{type:'TEXT',text:'canonical body'},{type:'IMAGE',id:'image-ref'},{type:'MENTION',id:'123'},{type:'REPLY',id:'reply-ref'}]}),item('fallback','received',{text:'',segments:[{type:'TEXT',text:'upper '},{type:'text',text:'lower'},{type:'image',id:'legacy'}]})],next_cursor:''})});
   try{await tick();document.querySelector('[data-page="messages"]').click();await tick();const cards=document.querySelectorAll('.message-card');assert.equal(cards[0].querySelector('.message-text').textContent,'canonical body');assert.equal(cards[0].textContent.split('canonical body').length-1,1);assert.equal(cards[0].querySelector('.message-media').textContent,'[图片] [提及] [回复引用]');assert.equal(cards[1].querySelector('.message-text').textContent,'upper lower');assert.equal(cards[1].querySelector('.message-media').textContent,'[图片]');assert.equal(document.querySelector('#message-results img'),null);}finally{dom.window.close();}
+});
+
+test('targeted native switch does not bind a different scanned number',async()=>{
+  let account=null;
+  const status={...readyStatus,qq_accounts:[
+    {account_id:'54321',managed_native:true,enabled:false,connection:{connected:false}}]};
+  const {dom,document,calls,intervals}=setup(status,{
+    'qq-status':async()=>ok({state:account?'online':'awaiting_login',login:{online:!!account,self_id:account}}),
+    'qq-logout':async()=>ok({state:'awaiting_login'}),
+    'qq-login-view':async()=>ok({qrcode_data_url:'data:image/png;base64,YQ=='})});
+  try {
+    await tick();
+    document.querySelector('[data-page="qq"]').click();await tick();
+    document.querySelector('[data-account="54321"][data-action="qq-logout"]').click();await tick();
+    assert.match(document.querySelector('#modal').textContent,/请用 QQ 54321/);
+    account='12345';
+    intervals.find(t=>t.delay===5000).callback();await tick();
+    assert.equal(document.querySelector('#modal').open,false);
+    assert.match(document.querySelector('#qq-account-status').textContent,/本次选择了 QQ 54321/);
+    assert.equal(calls.filter(c=>c.args.action==='qq-connect').length,0);
+  } finally {dom.window.close();}
 });
