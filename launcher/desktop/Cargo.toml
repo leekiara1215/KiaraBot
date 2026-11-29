@@ -1,6 +1,6 @@
 [package]
 name = "kiarabot-desktop"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.2"
 edition = "2021"
 publish = false
 description = "KiaraBot macOS native beta desktop"
