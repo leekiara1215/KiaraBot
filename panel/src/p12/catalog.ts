@@ -166,7 +166,7 @@ const installations: P12PageSpec = {
         instance.instance_id,
         instance.installation_id,
         instance.host_id ?? '（外部管理）',
-        instance.state.desired,
+        instance.state.desired ?? '（尚未报告）',
         instance.state.process_outcome,
       ]),
     },

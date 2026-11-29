@@ -42,8 +42,8 @@ template <typename Value> void rejects(t::Outcome<Value> result, t::ErrorCode co
 
 struct Temporary {
   fs::path path;
-  Temporary() {
-    auto pattern = (fs::canonical(fs::temp_directory_path()) / "kiarabot-delivery-XXXXXX").string();
+  explicit Temporary(const fs::path& parent = fs::temp_directory_path()) {
+    auto pattern = (fs::canonical(parent) / "kiarabot-delivery-XXXXXX").string();
     std::vector<char> bytes(pattern.begin(), pattern.end());
     bytes.push_back('\0');
     require(::mkdtemp(bytes.data()) != nullptr, "temporary directory");
@@ -132,6 +132,48 @@ void ordinary_and_cas(const char* python, const char* helper) {
   int status = 0;
   require(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
           "existing helper verifies delivered file without plaintext output");
+}
+
+void newly_created_lock_ownership() {
+#ifdef __APPLE__
+  // /private/tmp normally supplies wheel group ownership to newly created files.
+  Temporary root{"/private/tmp"};
+#else
+  Temporary root;
+#endif
+  auto port = sink(root.path);
+  const auto previous_mask = ::umask(0777);
+  const auto result = port->query(identity());
+  (void)::umask(previous_mask);
+  require(!take(result).has_value(), "new lock works with inherited group and restrictive umask");
+  const auto lock = root.path / ".delivery.instance.lock";
+  struct stat info {};
+  require(::lstat(lock.c_str(), &info) == 0 && info.st_uid == ::geteuid() &&
+              info.st_gid == ::getegid() && (info.st_mode & 0777) == 0600,
+          "new lock explicitly owns its private mode and group");
+  require(take(port->store({identity(), 0, kFirst})).state == c::SecretDeliveryState::Delivered,
+          "normalized new lock supports actual bootstrap delivery");
+
+  Temporary unsafe;
+  const auto existing = unsafe.path / ".delivery.instance.lock";
+  write(existing, "", 0640);
+  auto unsafe_port = sink(unsafe.path);
+  rejects(unsafe_port->query(identity()), t::ErrorCode::PermissionDenied);
+  require(::lstat(existing.c_str(), &info) == 0 && (info.st_mode & 0777) == 0640,
+          "existing unsafe lock is refused without permission repair");
+#ifdef __APPLE__
+  Temporary inherited{"/private/tmp"};
+  const auto inherited_lock = inherited.path / ".delivery.instance.lock";
+  write(inherited_lock, "");
+  require(::lstat(inherited_lock.c_str(), &info) == 0, "inspect inherited lock group");
+  if (info.st_gid != ::getegid()) {
+    const auto original_group = info.st_gid;
+    auto inherited_port = sink(inherited.path);
+    rejects(inherited_port->query(identity()), t::ErrorCode::PermissionDenied);
+    require(::lstat(inherited_lock.c_str(), &info) == 0 && info.st_gid == original_group,
+            "existing foreign-group lock is refused without ownership repair");
+  }
+#endif
 }
 
 void input_and_boundaries() {
@@ -426,6 +468,7 @@ int main(int argc, char* argv[]) {
   try {
     require(argc == 3, "test needs pinned Python and canonical helper arguments");
     ordinary_and_cas(argv[1], argv[2]);
+    newly_created_lock_ownership();
     input_and_boundaries();
     unsafe_files();
     crash_recovery();

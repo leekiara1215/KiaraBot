@@ -89,7 +89,7 @@ def configure():
 
     def ready_snapshot():
         authorized = client.authorized
-        platform_connected = bool(nonebot.get_bots())
+        platform_connected = platform_self_id in nonebot.get_bots()
         return {
             'ready': authorized and platform_connected,
             'components': {
@@ -113,11 +113,13 @@ def configure():
 
     @driver.on_bot_connect
     async def bot_connected(bot: Bot):
-        status.report(common.HEALTHY, 'platform_connected')
+        if bot.self_id == platform_self_id:
+            status.report(common.HEALTHY, 'platform_connected')
 
     @driver.on_bot_disconnect
     async def bot_disconnected(bot: Bot):
-        status.report(common.DEGRADED, 'platform_disconnected')
+        if bot.self_id == platform_self_id:
+            status.report(common.DEGRADED, 'platform_disconnected')
 
     @matcher.handle()
     async def receive(bot: Bot, event: MessageEvent):

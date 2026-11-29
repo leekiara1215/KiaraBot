@@ -3,7 +3,7 @@
   "identifier": "l0-selftest",
   "description": "L0 PoC: allow the desktop shell window to report the self-test result over Tauri IPC from the local gateway origin.",
   "windows": [
-    "main"
+    "l0-test"
   ],
   "remote": {
     "urls": [

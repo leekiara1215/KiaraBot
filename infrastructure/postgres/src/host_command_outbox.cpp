@@ -257,6 +257,28 @@ HostCommandOutbox::find(const std::string& command_id) {
       });
 }
 
+target::Outcome<std::optional<target::HostCommandOutboxRecord>>
+HostCommandOutbox::latest_stop(const std::string& host_id, const std::string& instance_id,
+                               std::uint64_t execution_generation) {
+  return query<std::optional<target::HostCommandOutboxRecord>>(
+      sql_,
+      [&](pqxx::transaction_base& transaction)
+          -> target::Outcome<std::optional<target::HostCommandOutboxRecord>> {
+        const auto rows = transaction.exec(
+            "SELECT " + std::string(kColumns) +
+                " FROM kiarabot.host_commands WHERE host_id=$1 AND instance_id=$2"
+                " AND execution_generation=$3 AND kind=$4"
+                " ORDER BY created_at DESC, command_id DESC LIMIT 1",
+            pqxx::params{host_id, instance_id, execution_generation,
+                         static_cast<int>(target::HostCommandKind::StopExecution)});
+        if (rows.empty()) {
+          return std::optional<target::HostCommandOutboxRecord>{};
+        }
+        return std::optional<target::HostCommandOutboxRecord>{
+            read_row(transaction, rows.one_row())};
+      });
+}
+
 target::Status HostCommandOutbox::mark_dispatched(const std::string& command_id,
                                                   std::uint64_t connection_generation,
                                                   std::string_view runtime_epoch,

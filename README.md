@@ -10,6 +10,20 @@ Control API 管理运行时。QQ 协议端 NapCatQQ 是独立组件；Python Non
 - 工程规范：[`docs/spec/`](docs/spec/)
 - 许可证：[`LICENSE.md`](LICENSE.md)；第三方声明：[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
+## macOS 原生内测版
+
+当前内测开发以 `codex/macos-beta-installer` 为准：Apple Silicon、macOS 27.2+，
+Tauri 桌面入口 + 内置六服务/PostgreSQL/Python，完全不依赖 Docker。
+安装向导、QQ 组件准备、插件管理、诊断与备份走独立外层运维模块；业务仍通过正式契约。
+
+- 使用说明：[macOS 内测版](docs/macos-beta-user-guide.md)
+- 架构与交付范围：[内测交付记录](docs/plans/macos-beta-delivery.md)
+- 安装包与实际验证：[最终验收记录](docs/plans/macos-beta-acceptance.md)
+- 构建：[原生打包](docs/modules/desktop-packaging.md)
+
+下文 reference 和 Compose 是独立历史/服务器部署路径，不是本内测包的运行前置。
+真实 QQ 与付费模型由使用者最终验收；自动化闭环与人工平台验收分开报告。
+
 ## 核心设计思想
 
 1. **契约优先**：`proto/` 是跨语言契约唯一来源，`api/openapi.yaml`、`api/asyncapi.yaml` 是
@@ -73,13 +87,13 @@ npm --prefix panel run lint && npm --prefix panel test && npm --prefix panel run
 
 完整质量门禁与 CI 说明见 [`docs/spec/ci-gates.md`](docs/spec/ci-gates.md)。
 
-### A2. 启动器开发（W1，非产品安装入口）
+### A2. 历史启动器 CLI 开发（W1，非产品安装入口）
 
 `launcher/` 是 Rust workspace（`core`/`backend`/`cli`）的外层运维/桌面启动器核心，负责环境诊断、
 安装状态机、发布资源校验与生命周期后端。W1 交付核心与只读 CLI（`version`/`doctor`/`status`/
-`install --dry-run`），在 macOS arm64 本机验证；L0 已有 Tauri 2 桌面壳 PoC（`launcher/desktop/`，见
-[启动器模块文档](docs/modules/launcher.md) §16），但**没有安装包、真实 Compose 安装或 Native 后端产品版**，
-不能作为产品安装入口；产品目标见
+`install --dry-run`），在 macOS arm64 本机验证。下列 CLI 仍是历史开发入口，不安装产品。
+`launcher/desktop/` 已从 L0 PoC 扩展为本文顶部的原生内测桌面入口，安装说明以上文为准。
+早期规划见
 [`docs/plans/cross-platform-launcher.md`](docs/plans/cross-platform-launcher.md)，模块边界见
 [`docs/modules/launcher.md`](docs/modules/launcher.md)。
 

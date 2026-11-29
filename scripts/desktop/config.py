@@ -98,10 +98,14 @@ def ensure_secrets(layout):
     for directory in (layout.secrets_dir, layout.secrets_dir / "identity",
                       layout.secrets_dir / "model", layout.secrets_dir / "pg"):
         layout_module.ensure_private_directory(directory)
-    material = [
-        (layout.pg_admin_password,),
-        (layout.admin_password,),
-    ]
+    material = [(layout.pg_admin_password,)]
+    # The first-run UI may supply a human administrator password. Preserve it;
+    # secret-key length rules do not apply to passwords.
+    if not _existing_secret(layout.admin_password):
+        _write_secret(layout.admin_password, _hex_secret())
+        created.append(layout.admin_password.name)
+    else:
+        kept.append(layout.admin_password.name)
     for service in layout_module.SERVICES:
         material.append((layout.secret("pg/%s_migration" % service),))
         material.append((layout.secret("pg/%s_runtime" % service),))
@@ -402,6 +406,8 @@ def build_service_configs(layout, installation, endpoints):
         "identity_endpoint": loopback("identity_grpc"),
         "model_endpoint": loopback("model_grpc"),
         "scheduler_endpoint": loopback("scheduler_grpc"),
+        "instance_delegation_sealed_file": str(layout.data_dir / "delegations" / "instance-delegation-{instance_id}.json"),
+        "model_instance_delegation_sealed_file": str(layout.data_dir / "delegations" / "instance-delegation-{instance_id}-model.json"),
         "bridge_listen": loopback("runtime_bridge"),
         "resource_catalogs": dict(installation["resource_catalogs"]),
         "hosts": [

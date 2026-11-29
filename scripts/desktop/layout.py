@@ -81,6 +81,8 @@ def now_ms():
 
 
 def default_data_dir():
+    if (REPO_ROOT / "release.json").is_file():
+        return Path.home() / "Library/Application Support/KiaraBot Beta"
     return REPO_ROOT / "data" / "desktop"
 
 
@@ -315,12 +317,14 @@ class Layout:
         panel_dist=None,
     ):
         self.repo_root = Path(repo_root or REPO_ROOT).resolve()
+        self.release = self._load_release()
+        self.python = self.repo_root / "python/bin/python3"
         raw_data = Path(data_dir) if data_dir is not None else default_data_dir()
         self.data_dir = resolve_data_directory(raw_data)
         self.bin_dir = Path(bin_dir or (self.repo_root / DEFAULT_BIN_DIR.relative_to(REPO_ROOT)))
         self.pg_bin = Path(pg_bin or (self.repo_root / DEFAULT_PG_BIN_DIR.relative_to(REPO_ROOT)))
         self.openssl = Path(openssl or (self.repo_root / DEFAULT_OPENSSL.relative_to(REPO_ROOT)))
-        if openssl is None and not self.openssl.is_file():
+        if openssl is None and not self.openssl.is_file() and self.release is None:
             self.openssl = Path("/usr/bin/openssl")
         self.initializer = Path(
             initializer or (self.repo_root / DEFAULT_INITIALIZER.relative_to(REPO_ROOT))
@@ -350,6 +354,21 @@ class Layout:
         self.admin_password = self.secrets_dir / "admin-password"
         self.process_file = self.run_dir / "processes.json"
         self.gateway_pid_file = self.run_dir / "gateway.json"
+
+    def _load_release(self):
+        path = self.repo_root / "release.json"
+        if not path.exists():
+            return None
+        _require_regular(path, "release metadata")
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            raise LayoutError("release_invalid", "release metadata cannot be read") from None
+        if (not isinstance(document, dict) or document.get("schema_version") != 1
+                or document.get("product_id") != "dev.kiarabot.beta"
+                or not isinstance(document.get("version"), str)):
+            raise LayoutError("release_invalid", "unsupported release identity or schema")
+        return document
 
     # -- discovery -----------------------------------------------------------
     def service_binary(self, service):
@@ -418,13 +437,16 @@ class Layout:
         return read_private_json(self.owner_marker, required=False)
 
     def _note(self):
-        return {
+        note = {
             "format": 1,
             "kind": "kiarabot-desktop-install",
             "repository": str(self.repo_root),
             "created_at_ms": now_ms(),
             "owner": secrets.token_hex(32),
         }
+        if self.release is not None:
+            note["product_id"] = self.release["product_id"]
+        return note
 
     def ensure(self):
         """Create the owned data tree, refusing foreign non-empty directories."""
@@ -445,7 +467,7 @@ class Layout:
                 )
         if marker is not None:
             self._verify_marker(marker)
-        elif not existed:
+        else:
             write_private_json(self.owner_marker, self._note())
         for directory in (
             self.config_dir,
@@ -462,7 +484,9 @@ class Layout:
     def _verify_marker(self, marker):
         if not isinstance(marker, dict) or marker.get("format") != 1:
             raise LayoutError("data_dir_unowned", "ownership marker format is invalid")
-        if marker.get("repository") != str(self.repo_root):
+        same_product = (self.release is not None
+                        and marker.get("product_id") == self.release["product_id"])
+        if not same_product and marker.get("repository") != str(self.repo_root):
             raise LayoutError(
                 "data_dir_unowned",
                 "data directory belongs to another repository: %s" % marker.get("repository"),

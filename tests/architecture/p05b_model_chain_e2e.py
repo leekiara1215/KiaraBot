@@ -235,10 +235,7 @@ def register_instance_principal(identity_stub, instance, root, pg_bin, port):
     principal = reply.principal.principal_id
     require(bool(principal), 'instance principal registration')
     identity_sql = rt.postgres(root, pg_bin, port, 'p03_identity')
-    rt.run_sql(identity_sql,
-               "UPDATE kiarabot.principals SET state=0 WHERE id='" + principal + "'; "
-               "INSERT INTO kiarabot.authorizations(subject,version,invalidation_dirty) "
-               "VALUES('" + principal + "',1,false) ON CONFLICT (subject) DO NOTHING;")
+    rt.activate_registered_principal(identity_stub, reply, identity_sql)
     return principal
 
 

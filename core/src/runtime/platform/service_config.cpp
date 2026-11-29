@@ -193,13 +193,17 @@ bool runtime_peers_shape(const nlohmann::json& value) {
   }
   std::set<std::string> certificates;
   for (const auto& entry : value) {
-    if (!entry.is_object() ||
-        !exact_keys(entry, {"certificate_sha256", "instance_id", "installation_id", "account_id",
-                            "permissions"}) ||
+    std::set<std::string> keys = {"certificate_sha256", "instance_id", "installation_id",
+                                  "permissions"};
+    if (entry.contains("account_id")) {
+      keys.insert("account_id");
+    }
+    if (!entry.is_object() || !exact_keys(entry, keys) ||
         !canonical_hex(entry["certificate_sha256"]) || !canonical_uuid_text(entry["instance_id"]) ||
         !canonical_uuid_text(entry["installation_id"]) ||
-        !canonical_uuid_text(entry["account_id"]) || !entry["permissions"].is_array() ||
-        entry["permissions"].empty() || entry["permissions"].size() > 2) {
+        (entry.contains("account_id") && !canonical_uuid_text(entry["account_id"])) ||
+        !entry["permissions"].is_array() || entry["permissions"].empty() ||
+        entry["permissions"].size() > 2) {
       return false;
     }
     const auto certificate = entry["certificate_sha256"].get<std::string>();
@@ -960,8 +964,11 @@ ConfigResult load_service_config(const std::string& path, target::Service servic
         SchedulerRuntimePeerMaterial peer{entry["certificate_sha256"].get<std::string>(),
                                           entry["instance_id"].get<std::string>(),
                                           entry["installation_id"].get<std::string>(),
-                                          entry["account_id"].get<std::string>(),
+                                          std::nullopt,
                                           {}};
+        if (entry.contains("account_id")) {
+          peer.account_id = entry["account_id"].get<std::string>();
+        }
         for (const auto& permission : entry["permissions"]) {
           peer.permissions.push_back(permission.get<std::string>());
         }

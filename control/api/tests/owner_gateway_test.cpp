@@ -187,6 +187,16 @@ struct Gateway {
 struct FakeResources final : target::RuntimeResourcesPort {
   std::optional<target::OwnerFailure> failure;
   int calls = 0;
+  wire::RuntimeListMessageRecordsRequest last_messages;
+  wire::RuntimeListMessageRecordsResponse message_page;
+  target::OwnerOutcome<wire::RuntimeListMessageRecordsResponse>
+  list_message_records(const wire::RuntimeListMessageRecordsRequest& input,
+                       std::string_view delegation) override {
+    ++calls;
+    last_messages = input;
+    require(delegation == "delegation-proof", "history forwards single-use delegation");
+    return ok(message_page);
+  }
   wire::RuntimeCreateAccountRequest last_account;
   wire::RuntimeCreateInstallationRequest last_installation;
   wire::RuntimeListAccountsRequest last_accounts_page;
@@ -509,11 +519,13 @@ struct FakeOperations final : target::OperationPort {
   wire::OperationState state = wire::OPERATION_RUNNING;
   int calls = 0;
   std::string owner;
+  wire::OperationRef last_reference;
   target::OwnerOutcome<wire::Operation> get(std::string_view owner_value,
                                             const wire::OperationRef& input,
                                             std::string_view delegation) override {
     ++calls;
     owner = std::string{owner_value};
+    last_reference = input;
     require(delegation == "delegation-proof", "operation receives delegation");
     if (failure) {
       return *failure;
@@ -731,6 +743,119 @@ struct ExtendedGateway {
   FakeHealth health;
   target::OwnerGateway gateway{delegation, runtime, &principals, &health};
 };
+
+void message_records() {
+  OwnerCommands test;
+  const std::string account = "11111111-1111-4111-8111-111111111111";
+  const std::string path = "/api/v1/accounts/" + account + "/messages";
+  test.resources.message_page.set_retention_days(7);
+  test.resources.message_page.set_next_cursor("opaque-next");
+  auto* item = test.resources.message_page.add_items();
+  item->set_id("record-1");
+  item->set_account_id(account);
+  item->set_adapter_id("adapter-1");
+  item->set_direction("sent");
+  item->set_status("dispatched");
+  item->set_execution_outcome("UNKNOWN");
+  item->set_text("fixture plain text");
+  item->set_truncated(true);
+  item->mutable_conversation()->set_id("conversation-1");
+  item->mutable_conversation()->set_type(wire::ConversationRef::PRIVATE);
+  item->mutable_conversation()->set_account_id(account);
+  auto* segment = item->add_segments();
+  segment->set_type("text");
+  segment->set_text("fixture plain text");
+  auto response = test.gateway.handle(request("GET", path));
+  require(response && response->status == 200, "message history returns owner page");
+  const auto body = nlohmann::json::parse(response->body);
+  require(test.delegation.permission == wire::PERMISSION_MESSAGE_READ &&
+              test.delegation.audience == "runtime" && test.delegation.scope_resources == 1 &&
+              test.delegation.last_scope.resources(0).kind() == wire::RESOURCE_ACCOUNT &&
+              test.delegation.last_scope.resources(0).id() == account,
+          "history requires exact ACCOUNT message.read grant");
+  require(test.resources.last_messages.account_scope().SerializeAsString() ==
+                  test.delegation.last_scope.SerializeAsString() &&
+              test.resources.last_messages.page_size() == 50 &&
+              test.resources.last_messages.direction() == "all" &&
+              test.resources.last_messages.status() == "all" &&
+              test.resources.last_messages.context().request_id() == "request-123",
+          "history forwards exact scope, context and default filters");
+  require(body.at("retention_days") == 7 && body.at("next_cursor") == "opaque-next" &&
+              body.at("items")[0].at("status") == "dispatched" &&
+              body.at("items")[0].at("truncated") == true &&
+              body.at("items")[0].at("execution_outcome") == "UNKNOWN" &&
+              body.at("items")[0].at("conversation").size() == 2 &&
+              body.at("items")[0].at("conversation").at("type") == "PRIVATE" &&
+              body.at("items")[0].at("segments")[0].size() == 3,
+          "history preserves unknown outcomes and projects only safe segment fields");
+  response = test.gateway.handle(request(
+      "GET",
+      path + "?direction=received&status=received&conversation_id=conv%2B1&limit=100&cursor=next"));
+  require(response && response->status == 200 &&
+              test.resources.last_messages.direction() == "received" &&
+              test.resources.last_messages.status() == "received" &&
+              test.resources.last_messages.conversation_id() == "conv+1" &&
+              test.resources.last_messages.page_size() == 100 &&
+              test.resources.last_messages.cursor() == "next",
+          "history filters and opaque cursor reach Runtime unchanged");
+  for (const auto& suffix :
+       {"?limit=0", "?limit=101", "?limit=-1", "?limit=1x", "?limit=", "?direction=inbound",
+        "?status=delivered", "?conversation_id=", "?cursor=%00", "?cursor=%GG", "?scope=wildcard",
+        "?account_id=other", "?limit=1&limit=2"}) {
+    const auto calls = test.resources.calls;
+    const auto delegations = test.delegation.calls;
+    response = test.gateway.handle(request("GET", path + suffix));
+    require(response && response->status == 400 && test.resources.calls == calls &&
+                test.delegation.calls == delegations,
+            "invalid history query rejected before owner and delegation");
+  }
+  response = test.gateway.handle(request("GET", "/api/v1/accounts/invalid/messages"));
+  require(response && response->status == 400, "history requires canonical account UUID");
+  auto with_body = request("GET", path);
+  with_body.body = "{}";
+  response = test.gateway.handle(with_body);
+  require(response && response->status == 400, "history rejects body scope overrides");
+  response = test.gateway.handle(request("POST", path));
+  require(response && response->status == 405, "history is read only");
+  response = test.gateway.handle(request("HEAD", path));
+  require(response && response->status == 200, "HEAD uses the same message permission checks");
+  test.delegation.failure = target::OwnerFailure{wire::PERMISSION_DENIED, false};
+  const auto calls = test.resources.calls;
+  response = test.gateway.handle(request("GET", path));
+  require(response && response->status == 403 && test.resources.calls == calls &&
+              response->body.find("fixture plain text") == std::string::npos,
+          "missing explicit message permission denies content and owner call");
+  test.delegation.failure = target::OwnerFailure{wire::UNAUTHENTICATED, false};
+  response = test.gateway.handle(request("GET", path));
+  require(response && response->status == 401 && test.resources.calls == calls,
+          "invalid session cannot query content");
+  test.delegation.failure.reset();
+  test.delegation.failure_for =
+      [&](wire::Permission,
+          const wire::ResourceScope& scope) -> std::optional<target::OwnerFailure> {
+    if (scope.resources(0).id() != account) {
+      return target::OwnerFailure{wire::PERMISSION_DENIED, false};
+    }
+    return std::nullopt;
+  };
+  response = test.gateway.handle(
+      request("GET", "/api/v1/accounts/22222222-2222-4222-8222-222222222222/messages"));
+  require(response && response->status == 403 && test.resources.calls == calls,
+          "account A grant cannot read account B");
+  test.resources.failure = target::OwnerFailure{wire::UPSTREAM_UNAVAILABLE, true};
+  response = test.gateway.handle(request("GET", path));
+  require(response && response->status == 503, "owner failure never becomes an empty page");
+  test.resources.failure.reset();
+  item->set_account_id("22222222-2222-4222-8222-222222222222");
+  response = test.gateway.handle(request("GET", path));
+  require(response && response->status == 500 &&
+              response->body.find("fixture plain text") == std::string::npos,
+          "cross-account owner response fails closed without content");
+  item->set_account_id(account);
+  item->mutable_conversation()->set_account_id("22222222-2222-4222-8222-222222222222");
+  response = test.gateway.handle(request("GET", path));
+  require(response && response->status == 500, "nested conversation account cannot escape scope");
+}
 
 std::string action_scope_path(std::string_view action = "action-1") {
   return "/api/v1/actions/" + std::string{action} + "?scope=" + scope_json();
@@ -1191,14 +1316,33 @@ void operation_snapshots() {
   require(fixture.operations.owner == "runtime" &&
               fixture.delegation.permission == wire::PERMISSION_RESOURCE_READ,
           "runtime operation delegation");
+  require(fixture.operations.last_reference.owner_service() == "Runtime" &&
+              fixture.operations.last_reference.has_resource() &&
+              fixture.operations.last_reference.resource().kind() == wire::RESOURCE_ACCOUNT &&
+              fixture.operations.last_reference.resource().id() ==
+                  "11111111-1111-4111-8111-111111111111",
+          "runtime operation retains the exact delegated resource identity");
   auto scheduler = fixture.gateway.handle(
       request("GET", "/api/v1/operations/scheduler/op-2?scope=" + scope_json()));
   require(scheduler && scheduler->status == 200 &&
+              fixture.operations.last_reference.owner_service() == "Scheduler" &&
               fixture.delegation.permission == wire::PERMISSION_TASK_READ,
           "scheduler operation uses task.read");
   auto model =
       fixture.gateway.handle(request("GET", "/api/v1/operations/model/op-3?scope=" + scope_json()));
   require(model && model->status == 200, "model operation snapshot");
+  require(fixture.operations.last_reference.owner_service() == "model" &&
+              fixture.operations.last_reference.resource().kind() == wire::RESOURCE_ACCOUNT &&
+              fixture.operations.last_reference.resource().id() ==
+                  "11111111-1111-4111-8111-111111111111",
+          "model operation retains the caller scope rather than inventing another resource");
+  const auto calls_before_multi = fixture.operations.calls;
+  auto multiple = fixture.gateway.handle(request(
+      "GET",
+      "/api/v1/operations/runtime/op-1?scope="
+      R"({"resources":[{"kind":"RESOURCE_INSTANCE","id":"one"},{"kind":"RESOURCE_INSTANCE","id":"two"}]})"));
+  require(multiple && multiple->status == 400 && fixture.operations.calls == calls_before_multi,
+          "multi-resource operation query never reaches an owner");
   // BLOCKED is a successful authoritative snapshot, never a failed operation command.
   fixture.operations.state = wire::OPERATION_BLOCKED;
   auto blocked = fixture.gateway.handle(
@@ -2577,6 +2721,7 @@ int main() {
     health_aggregation();
     principals_catalog();
     sensitive_read_permissions();
+    message_records();
     owner_commands();
     adapter_binding_creation_semantics();
     plugin_bootstrap_create_with_recipient();

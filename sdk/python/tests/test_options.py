@@ -60,6 +60,18 @@ def test_missing_required_variables_are_invalid(tmp_path):
         assert failure.value.code == common.INVALID_ARGUMENT
 
 
+def test_diagnostic_directory_requires_absolute_path_and_canonical_instance(tmp_path):
+    values = dict(base(tmp_path), PLUGIN_DIAGNOSTIC_DIRECTORY=str(tmp_path / 'logs'),
+                  PLUGIN_INSTANCE_ID='11111111-1111-4111-8111-111111111111')
+    assert options_from_environment(values).diagnostic_directory == values['PLUGIN_DIAGNOSTIC_DIRECTORY']
+    for change in ({'PLUGIN_DIAGNOSTIC_DIRECTORY': 'relative'},
+                   {'PLUGIN_INSTANCE_ID': ''}, {'PLUGIN_INSTANCE_ID': '../escape'},
+                   {'PLUGIN_INSTANCE_ID': 'AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA'}):
+        with pytest.raises(PluginError) as failure:
+            options_from_environment(dict(values, **change))
+        assert failure.value.code == common.INVALID_ARGUMENT
+
+
 def test_managed_host_bootstrap_credential_environment(tmp_path):
     """P08c: the Host injects KIARABOT_PLUGIN_BOOTSTRAP instead of PLUGIN_AUTH_TOKEN."""
     environ = base(tmp_path)

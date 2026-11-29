@@ -56,6 +56,10 @@ NapCatQQ ── OneBot V11 正向 WebSocket ──► NoneBot2 进程
 
 ## 5 关键流程/状态机
 
+多账号部署为每个 QQ 运行独立适配器进程。OneBot 健康检查必须观察到当前进程的
+`ONEBOT_SELF_ID`，仅连到另一个 QQ 的端点时保持未就绪。自有日志、outbox、Action
+journal、Bridge 身份与健康端口均按适配器实例隔离。
+
 注册与授权：以部署 CA 建立 server-verified TLS（适配器不出示客户端证书，无 insecure 回退），gRPC metadata 只带一个 `authorization: Bearer <bootstrap>`；首帧 `RegisterAdapterRequest` 含 `adapter_instance_id`、`RequestContext`、`Account` 与声明的 Action 能力。成功响应必须同时通过：`required_protocol_version == kiarabot.v1`、`assigned_instance_id == ADAPTER_INSTANCE_ID`、`Fence` 与 `ConnectionAuthorization` 完整且 fence 一致、`principal_id` 等于实例、心跳间隔 1–300 秒；`effective_capabilities` 是后续可执行 Action 的唯一种类来源。之后每帧携带完整 fence + 当前 `connection_proof`。
 
 授权轮换：在到期前 `min(10s, lifetime/2)` 发起单飞 `RefreshConnectionAuthorization`；轮换在途时不再用旧材料发送其他帧，成功后原子替换 proof/refresh 与 generation；`CONFLICT`/超时/响应丢失关闭旧流并用仍有效 bootstrap 重连，产生新 `connection_generation`；`PERMISSION_DENIED`/`UNAUTHENTICATED`（撤销/失权）终止进程并非零退出。

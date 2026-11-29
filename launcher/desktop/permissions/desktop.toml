@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-desktop-operations"
+description = "Restricted operations available only to the bundled desktop page."
+commands.allow = ["product_action", "shell_info", "choose_file", "open_destination", "report_shell_test"]

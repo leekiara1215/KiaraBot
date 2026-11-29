@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "napcat": {
+    "version": "v4.18.42",
+    "source_kind": "community_archive",
+    "source_commit": "9335843246e3b7a17944861f3ac8731a259732c2",
+    "url": "https://github.com/XingYunStar/NapCatQQ/releases/download/v4.18.42/NapCat.Shell.zip",
+    "sha256": "02e5ff0f79916c1e04c81c1b4590056406fb4293f1f1300c955e71fd08b2829d",
+    "size": 35967555,
+    "license": {
+      "url": "https://raw.githubusercontent.com/NapNeko/NapCatQQ/9335843246e3b7a17944861f3ac8731a259732c2/LICENSE",
+      "sha256": "2bbc0dba0c62fcde4adfe38ebadad0b7d4e23b06b88d9551904bbe07769dc46f",
+      "size": 1199
+    }
+  },
+  "qq": {
+    "version": "7.0.3-54395",
+    "url": "https://qqdl.gtimg.cn/qqfile/QQNTV2/9.9.37/release/a8ffd03b/QQ_7.0.3_261103_01.dmg",
+    "sha256": "2f1d9ae1d1f02bf7e1b0a62339817d4f016f4a59dc2bd3c0aa28a0cf4ca36bb1",
+    "size": 487596067,
+    "team_identifier": "FN2V63AD2J",
+    "source": "https://cdn-go.cn/qq-web/im.qq.com_new/latest/rainbow/pcConfig.json"
+  }
+}

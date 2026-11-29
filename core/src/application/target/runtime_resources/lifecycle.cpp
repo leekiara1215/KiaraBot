@@ -360,6 +360,19 @@ public:
             state.desired = value->desired;
             state.fence = value->current;
             state.registered = value->current.has_value();
+            if (value->host && value->current && value->desired == DesiredState::Stopped) {
+              auto stopped = work.host_commands().latest_stop(
+                  value->host->value, value->id.value, value->current->execution_generation.value);
+              if (const auto* error = std::get_if<Failure>(&stopped)) {
+                return *error;
+              }
+              const auto& receipt = std::get<std::optional<HostCommandOutboxRecord>>(stopped);
+              state.process_outcome = ExecutionOutcome::Unknown;
+              if (receipt && receipt->state == HostCommandDeliveryState::Receipted &&
+                  receipt->receipt_persisted == true && receipt->receipt_outcome) {
+                state.process_outcome = *receipt->receipt_outcome;
+              }
+            }
             state.desired_config_version = value->desired_version;
             state.applied_config_version = value->applied_config_version;
             state.observed_at = now;

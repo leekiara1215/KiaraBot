@@ -1,17 +1,19 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "KiaraBot Desktop",
-  "version": "0.1.0",
-  "identifier": "dev.kiarabot.desktop.l0",
-  "build": {},
+  "productName": "KiaraBot",
+  "version": "0.1.0-beta.4",
+  "identifier": "dev.kiarabot.beta",
+  "build": {"frontendDist": "ui"},
   "app": {
     "withGlobalTauri": true,
     "windows": [],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {
-    "active": false
+    "active": false,
+    "icon": ["icons/icon.png", "icons/icon.icns"],
+    "macOS": {"minimumSystemVersion": "27.2"}
   }
 }

@@ -239,15 +239,21 @@ Outcome<std::string> HostService::credential_for(std::string_view instance_id) c
 Outcome<HostService::ResolvedProcess> HostService::resolve_locked(const HostProcessSpec& process) {
   if (!canonical_id(process.instance_id) || !canonical_id(process.installation_id) ||
       process.execution_generation == 0 || process.desired_version == 0 ||
-      !digest(process.package_sha256) || !token(process.launch_profile, 128) ||
+      !digest(process.package_sha256) ||
+      (!process.launch_profile.empty() && !token(process.launch_profile, 128)) ||
       process.arguments.size() > 64 || process.environment_names.size() > 64) {
     return invalid();
   }
   const auto* package = package_for(process.package_sha256);
-  if (package == nullptr || package->launch_profile != process.launch_profile) {
+  const bool deployed_defaults = process.launch_profile.empty();
+  if (deployed_defaults && (!process.arguments.empty() || !process.environment_names.empty())) {
+    return invalid();
+  }
+  if (package == nullptr ||
+      (!deployed_defaults && package->launch_profile != process.launch_profile)) {
     return failure(ErrorCode::CapabilityNotSupported);
   }
-  const auto* profile = profile_for(process.launch_profile);
+  const auto* profile = profile_for(package->launch_profile);
   if (profile == nullptr) {
     return failure(ErrorCode::CapabilityNotSupported);
   }
@@ -269,7 +275,9 @@ Outcome<HostService::ResolvedProcess> HostService::resolve_locked(const HostProc
   std::vector<std::string> environment;
   environment.push_back("PATH=/usr/bin:/bin");
   std::vector<std::string> seen;
-  for (const auto& name : process.environment_names) {
+  const auto& environment_names =
+      deployed_defaults ? profile->allowed_environment_names : process.environment_names;
+  for (const auto& name : environment_names) {
     if (!token(name, 128) ||
         std::find(profile->allowed_environment_names.begin(),
                   profile->allowed_environment_names.end(),
@@ -286,7 +294,8 @@ Outcome<HostService::ResolvedProcess> HostService::resolve_locked(const HostProc
       environment.push_back(name + "=" + std::get<std::string>(credential));
       continue;
     }
-    const auto value = deployment_environment(name);
+    const auto value =
+        name == "KIARABOT_INSTANCE_ID" ? process.instance_id : deployment_environment(name);
     if (!environment_value(value)) {
       return failure(ErrorCode::InvalidArgument, Recovery::CorrectInput);
     }

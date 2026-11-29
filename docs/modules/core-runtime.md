@@ -61,7 +61,7 @@ Runtime 私有 PostgreSQL 库由显式初始化建立，进程只校验 schema�
 ## 5 关键流程/状态机
 
 - **适配器注册与事件接收**：外部 TLS 流用 bootstrap 凭据换取 `Fence`+`ConnectionAuthorization`；同 adapter 新连接替换旧连接代次。`PublishEvent` 校验来源/账号绑定/连接代次/事件类型（单帧受 gRPC 1 MiB 收包上限约束）；同 `(source,event_id)` 同内容为 `DUPLICATE`、异内容 `CONFLICT`；会话顺序按 `(adapter,account,conversation,type)` 水位判断，缺号/乱序标记 degraded 或拒绝；在目标快照事务内写事件、水位、每实例 `delivery_targets` 与审计，提交后才回 `PERSISTED`。
-- **插件注册与配置**：`RegisterPlugin` 校验清单/能力/权限/installation 绑定并协商 feature（`plugin.config.v1`、`action.result.v1`、`host.tasks.v1`、`host.model.v1`、`host.model.stream.v1`；streaming 仅在配置 Model endpoint 时可协商）；storage 不是 feature，按 `HostRequest.storage_*` 帧与 `storage.namespace` 权限/namespace 规则准入。注册响应返回 `desired_config_version`；`RuntimeGetInstanceConfig`（target implemented）返回期望/已应用版本与 apply_state 投影。目标 `PluginConfig` 下发帧与 `PluginConfigAck` 尚未登记实现，`UpdateConfig` 只把期望版本置 Pending，当前没有配置应用的 Bridge 帧路径；期望配置版本、协议注册、配置应用、投递 ACK 仍是不同事实，不得把注册/版本投影当作配置已生效。
+- **插件注册与配置**：`RegisterPlugin` 校验清单/能力/权限/installation 绑定并协商 feature（`plugin.config.v1`、`action.result.v1`、`host.storage.v1`、`host.tasks.v1`、`host.model.v1`、`host.model.stream.v1`；streaming 仅在配置 Model endpoint 时可协商）；storage 应用已装配时广告既有 `host.storage.v1`，供 SDK 能力协商；实际访问仍按 `HostRequest.storage_*` 帧与 `storage.namespace` 权限/namespace 规则准入，广告能力不授予权限。注册响应返回 `desired_config_version`；`RuntimeGetInstanceConfig`（target implemented）返回期望/已应用版本与 apply_state 投影。macOS 内测配置路径在注册/重连后下发已持久配置，`UpdateConfig` 先置 Pending，管理器受控重启后以当前 fence、delivery_id 和版本 ACK 更新 Applied/Rejected；高于注册快照的配置等待重连，不在当前流热应用；期望配置版本、协议注册、配置应用、投递 ACK 仍是不同事实，不得把注册/版本投影当作配置已生效。
 - **投递与租约**：每实例独立 `delivery_attempts`，租约 30 秒、每 10 秒续租、自首次领取总上限 300 秒；ACK/Renew 必须匹配当前 `event+instance+attempt+fence`，旧尝试迟到 ACK 返回 `STALE` 且不能确认新尝试；失败按首次之外最多 5 次重试（1/2/4/8/16 秒 ±20% jitter），不可重试错误直接死信；`ordered` 按实例+会话四元组串行。
 - **Action**：插件提交后在本地 UoW 原子写 Action、幂等键、配额窗口与 UTC 日预算；六种 kind 各有封闭权限（`message.send/react/delete`、`member.mute/kick`、`request.approve`）与适配器 capability；Mute/Kick 另需显式启用、群白名单与正预算。派发前在线复核权限/账号 gate/白名单/policy，提交 `dispatched` 后才写流；Action deadline ≤300 秒，终态保留 168 小时，dispatch 序列上限 100；超时/断线/迟到结果保持 UNKNOWN 或只追加 evidence，不覆盖终态；取消只在派发前有效。
 - **存储/namespace**：默认按认证实例派生私有 namespace；共享 namespace 由获授权管理者显式开启并配置成员；写入/CAS 绑定调用方、scope、operation 与幂等收据；限额为实例 1024 keys/1 MiB、单值 64 KiB、key 256 B、TTL ≤30 天、安装聚合 8192 keys/8 MiB、共享成员 1024、收据 10000/80000；同键重放不延长 TTL。
@@ -75,7 +75,7 @@ Runtime 私有 PostgreSQL 库由显式初始化建立，进程只校验 schema�
 
 | 面 | 方法族 | 暴露面与说明 |
 | --- | --- | --- |
-| 外部 Bridge | Adapter：注册/心跳/事件/ACK/续租/Action 结果；Plugin：注册/心跳/事件 ACK 续租/HostRequest/Action 帧/模型流帧（配置 ACK 帧未实现） | `exposure=wire`；bootstrap+`ConnectionAuthorization` 鉴权，每帧 fence+proof |
+| 外部 Bridge | Adapter：注册/心跳/事件/ACK/续租/Action 结果；Plugin：注册/心跳/事件 ACK 续租/HostRequest/Action 帧/模型流帧、配置与 ACK 帧 | `exposure=wire`；bootstrap+`ConnectionAuthorization` 鉴权，每帧 fence+proof |
 | 内部 owner RPC | 账号/安装/实例/适配器/主机 Get/List、`GetInstanceConfig`、Action 查询、共享 namespace 管理、生命周期、审计/日志/观测、bootstrap 交付 | 由 Control 携带当前用户委托或平台 peer 调用；逐页在线授权；`GetHost`/`ListHosts` 尚未登记实现 |
 | 内部 dispatcher | `RegisterAdapter`/`Heartbeat`/`PublishEvent`/`ClaimEvent`/`DeliverEvent`/`AckDelivery`/`RenewDelivery`/`RegisterPlugin`/`HeartbeatPlugin`/`SubmitAction`/`QueryAction`/`CancelAction`/storage unary | `exposure=internal_dispatcher`，外部客户端不得直接调用；桥接帧与 dispatcher 走同一应用准入 |
 | 平台 peer | `AcceptTimerTrigger`（Scheduler）、`SetHostAdmissionGate`（当前 Host）、bootstrap 交付上报/查询（Control allowlist） | 不使用用户 delegation 的窄豁免，不扩散到其他方法 |
@@ -115,10 +115,69 @@ Runtime 私有 PostgreSQL 库由显式初始化建立，进程只校验 schema�
 
 ## 11 已知限制与后续
 
-- 29 个 RPC 仍登记 `not_implemented`：适配器/插件桥接路径依赖的注册、心跳、事件、投递、Action、storage 方法通过 Bridge 帧行使（unary 面仅为内部 dispatcher/测试）；`ListActionMetadata`、`InspectActionMetadata`、`ListDeadLetters`、`ReplayDelivery`、`GetHost`、`ListHosts` 当前没有 RPC 处理实现；`DisableAccount`、`BindAdapter`、`UnbindAdapter`、`SetDesiredState`、`UpdateConfig`、`GetResourceState` 已有应用/RPC 代码但契约 target 尚未翻转，文档不宣称其对外可用。
+- 部分 RPC 仍登记 `not_implemented`：适配器/插件桥接路径依赖的注册、心跳、事件、投递、Action、storage 方法通过 Bridge 帧行使（unary 面仅为内部 dispatcher/测试）；`ListActionMetadata`、`InspectActionMetadata`、`ListDeadLetters`、`ReplayDelivery`、`GetHost`、`ListHosts` 当前没有 RPC 处理实现；`DisableAccount`、`BindAdapter`、`UnbindAdapter` 已有应用/RPC 代码但契约 target 尚未翻转。内测使用的 `SetDesiredState`、`UpdateConfig`、`GetResourceState` 请求/响应及配置管理 REST 路径，已按实际应用层/完整产品闭环证据登记 target implemented；GetResourceState 仅接受 ACCOUNT、ADAPTER、INSTALLATION、INSTANCE 的精确 resource.read scope。
 - 同安装多实例首期采用 fan-out（每个获准实例各有一条投递），不是负载均衡副本；有序只保证实例+会话四元组内串行，跨实例不排序。
 - Scheduler participant 只批准实例范围：`ListTasks(PENDING)` + `CancelTask`（owner=目标实例），安装级删除的 Scheduler 清理返回 `CAPABILITY_NOT_SUPPORTED`，跨实例任务不受影响。
 - Host gate 只开放 `SetHostAdmissionGate` 这一条 Host→Runtime 写路径；Host 维护 operation/阶段真相在 Host 本地 SQLite，Runtime 只保存 gate 与命令/观察投影。
 - `AcceptTimerTrigger` 在代码中有平台 peer 处理与真实验收用例，但契约 target 登记仍未翻转；对外可用性必须按 target 登记判断，不能以代码存在为准。
-- 目标插件配置下发/ACK（`PluginConfig`/`PluginConfigAck`）未登记实现；当前只有注册响应 `desired_config_version` 与 `RuntimeGetInstanceConfig` 投影，`UpdateConfig` 置 Pending 后没有生产应用路径，`plugin.config.v1` 仅作为协商词表存在。
+- 配置变更要求受控重连/重启后应用；失联保持 Pending，不因发送成功改成 Applied。相同版本在新连接重新投递，旧 fence/旧 delivery 的 ACK 被拒绝；插件返回稳定错误时记 Rejected。内测验收证据见 macOS 交付记录。
+- 已有配置的实例仅在当前完整 fence 对应的期望快照为 Applied 时认领事件；Pending/Rejected
+  期间保留队列。同版本进程重启也必须重新 ACK，历史 applied_version 不能证明新进程内存已加载。
+  没有配置记录的插件可使用自身默认值；不把默认配置实例错误地当作永久 Pending。
+- 配置写入保留既有非空、序列化大小不超过 64 KiB 的限制。空对象 `{}` 序列化为空，
+  返回 INVALID_ARGUMENT；恢复默认时提交插件文档中的明确默认键值，不注入无业务意义字段。
 - 全部限定单活动写入进程（数据库内排他锁）；无 HA/多副本/自动故障切换。跨主机部署、断网演练、真实 QQ 长稳、真实满盘与生产规模仍属环境项；外部平台副作用没有 exactly-once，UNKNOWN 可能长期存在直到查询或人工处置。
+
+### macOS 内测受管执行恢复
+
+外层管理器关闭 Host 前先提交 Stopped，并通过正式 GetResourceState RPC 等待同一
+execution_generation 的持久 StopExecution 回执。缺少回执或 UNKNOWN 不证明进程已停。
+受管实例从 Stopped 恢复 Running 时，仅在该代次的持久回执为 KnownSucceeded 后才推进
+execution_generation；任意重放仍保持原 mutation receipt，不重复生成执行。
+GetResourceState 的 resource.read scope 仅接受已实现的 ACCOUNT、ADAPTER、INSTALLATION、
+INSTANCE 精确资源。Control 的通用 HTTP GET 路由仍未实现，桌面运维通过正式 Identity
+委托和 Runtime gRPC 查询这些事实。
+
+短期父委托配置路径可包含一个 `{instance_id}` 占位符；Runtime 仅以当前上下文的标准 UUID
+替换，继续用无符号链接、0600、签名、权限、过期与 installation 绑定检查。模板不改变任何
+授权范围，允许不同插件实例各自使用独立 task/model 父委托文件。
+
+## 2026-11 本机消息记录查询
+
+`RuntimeService.ListMessageRecords` 是独立的、受鉴权的正文查询入口。调用方必须为已注册
+Control mTLS peer，委托必须含一个精确 `RESOURCE_ACCOUNT` 的 `message.read`；每页都经
+Identity 当前在线授权，撤销、过期、依赖不可用均失败关闭。默认管理员角色不因此获得正文权限。
+应用层为 `MessageHistoryApplication`，只经 `RuntimeUnitOfWork::list_message_records` 查询
+Runtime 私有数据；Control、桌面宿主、面板不读取数据库或 NapCat 日志。
+
+范围为 Core 已持久接收的 `MessageReceived` 与已受理 `SendMessage` Action，按接收/受理
+`recorded_at` 查询最近七天；未接入期间的 QQ 历史、QQ 客户端绕过 Core 发出的消息不回填。
+七天是本查询窗口，原事件/Action 终态收据至少七天的保留规则不变，不承诺恰好七天删除。
+入站消息即使没有插件投递目标也可查看，记录的 `received` 不表示插件已处理或已回复。
+
+请求支持 `all/received/sent` 方向、状态、精确会话 ID、1–100 条页大小（默认 50）。排序为
+`recorded_at DESC, id DESC`，纳秒时间与稳定记录 ID 共同构成 keyset；游标绑定账号、方向、
+状态、会话，变更任一筛选须从首页开始。账号/筛选在数据库 LIMIT 前执行，应用额外读取一条
+判断是否存在下一页。每页是当前一致只读快照，跨页不冻结状态；刷新首页获取新增记录和发送
+状态变化。无记录返回成功空页；无权限、无连接/依赖、无能力、非法游标分别保留稳定错误语义，
+不得伪装为空列表。
+
+发送方向表示发送记录。`accepted` 尚未派发；`dispatched` 已派发且 `execution_outcome=UNKNOWN`；
+`succeeded` 仅来源于已保存的成功结果；`failed/expired/cancelled` 保留其事实；已过期但可能
+执行过的 Action 显示 `unknown`，不得显示已送达。`platform_message_id` 仅在实际记录提供时返回。
+正文投影只解析统一 Event/Action Envelope，输出文本/安全段描述，不返回媒体 URI、平台 metadata
+或原始上游错误文本。展示内容最多 32 KiB、128 段，按 UTF-8 边界截断并显式返回 `truncated=true`，
+段 ID 另有 8 KiB 总预算，原持久 Envelope 不改写。页面按 JSON 最坏转义估算控制在约 512 KiB，提前结束时游标指向最后
+实际返回记录，不跳过剩余记录。
+
+现有 `ListMessageMetadataChanges` / `/ws/messages` 仍只提供入站元数据；本查询不扩展其正文、
+发出事件或重放能力。面板通过 REST 定时刷新并合并稳定 ID；没有新增跨服务正文日志、诊断导出
+或插件旁路。协议唯一来源为 `proto/kiarabot/v1/runtime.proto`；HTTP 表达见 `api/openapi.yaml`。
+
+验证：`message_history_application` 覆盖精确授权/撤销/账号隔离/游标绑定/尾页语义；
+`ws12_observation_feed_journal` 的真实一次性 PG 夹具同时覆盖双向历史、同时间分页、七天窗口、
+字面会话筛选和 UNKNOWN 发送状态。测试不连接用户数据库。
+
+`message_history_rpc` 单元测试验证真实统一 Envelope 解码、媒体 URI/metadata 剥离、错误时不返回
+部分正文、来源/会话账号一致性、UTF-8 截断、首条与整页 JSON 预算，以及预算缩短页面后的
+游标逐页续读不跳项；出站未知状态与空 sender 也明确验证。

@@ -6,7 +6,7 @@
   "runtime": "python-rpc",
   "entrypoint": "reminder:create_plugin",
   "capabilities": ["event.message.received", "event.timer.triggered"],
-  "permissions": ["message.read", "message.send", "task.schedule"],
+  "permissions": ["message.read", "message.send", "task.schedule", "task.read"],
   "isolation": "process",
   "ordered": true
 }

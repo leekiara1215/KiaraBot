@@ -17,10 +17,8 @@ module never spawns a plugin directly. It:
 * reports the Host SQLite journal facts (command/execution counts) and never claims a plugin is
   running from configuration alone.
 
-Known Core-side gap (reported in ``docs/plans/desktop-messaging-gaps.md``): the target Runtime
-enqueues Host commands without ``launch_profile``/``environment_names``/arguments
-(``host_command_snapshot.cpp``), so a Host cannot resolve an apply command yet. This module still
-emits the deployment-correct package/profile/environment material so the Host side is ready.
+Runtime sends a package digest; the Host resolves an empty launch profile only to the
+profile already registered for that exact digest, with deployment-owned arguments/environment.
 """
 
 from __future__ import annotations
@@ -36,12 +34,15 @@ import stat
 import subprocess
 import sys
 import time
+import services
+import process_identity
 import urllib.error
 import urllib.request
 
 DESKTOP_DIR = Path(__file__).resolve().parent
 REPO_ROOT = DESKTOP_DIR.parents[1]
-SDK_PYTHON = REPO_ROOT / "sdk" / "python" / ".venv" / "bin" / "python"
+SDK_PYTHON = (REPO_ROOT / "python" / "bin" / "python3" if (REPO_ROOT / "release.json").is_file()
+              else REPO_ROOT / "sdk" / "python" / ".venv" / "bin" / "python")
 SDK_SOURCE = REPO_ROOT / "sdk" / "python" / "src"
 SDK_GENERATED = REPO_ROOT / "sdk" / "python" / "build" / "generated"
 
@@ -52,7 +53,8 @@ STOP_TIMEOUT_SECONDS = 15.0
 PLUGIN_ENVIRONMENT_NAMES = (
     "PYTHONPATH", "PLUGIN_CORE_ENDPOINT", "PLUGIN_TLS_ROOT", "PLUGIN_IO_TIMEOUT",
     "PLUGIN_HOOK_TIMEOUT", "PLUGIN_HEARTBEAT_INTERVAL", "PLUGIN_RETRY_DELAY",
-    "PLUGIN_LEASE_RENEW_INTERVAL", "KIARABOT_PLUGIN_BOOTSTRAP",
+    "PLUGIN_LEASE_RENEW_INTERVAL", "KIARABOT_PLUGIN_BOOTSTRAP", "KIARABOT_INSTANCE_ID",
+    "PLUGIN_DIAGNOSTIC_DIRECTORY",
 )
 CREDENTIAL_ENVIRONMENT = "KIARABOT_PLUGIN_BOOTSTRAP"
 
@@ -143,6 +145,7 @@ def build_host_config(installation, packages, *, existing=None):
     """Build the strict ``plugin-host`` config document (no secret values inside)."""
     data_dir = Path(installation.data_dir)
     host_dir = _ensure_private_directory(data_dir / "host")
+    diagnostics_dir = _ensure_private_directory(data_dir / "logs" / "plugin-events")
     credentials = Path(installation.credentials_dir)
     if not credentials.is_dir():
         raise HostError("credential_directory_missing", str(credentials))
@@ -164,11 +167,12 @@ def build_host_config(installation, packages, *, existing=None):
     runtime_endpoint = "127.0.0.1:%d" % int(ports["runtime_grpc"])
     identity_endpoint = "127.0.0.1:%d" % int(ports["identity_grpc"])
     profiles = []
-    for profile_name in sorted({package["launch_profile"] for package in packages} or {"python"}):
+    for package in packages:
         profiles.append({
-            "name": profile_name,
+            "name": package["launch_profile"],
             "executable": str(SDK_PYTHON),
-            "fixed_arguments": ["-m", "kiarabot_sdk"],
+            "fixed_arguments": [str(SDK_PYTHON), "-B", "-s", "-m", "kiarabot_sdk",
+                                "--manifest", str(Path(package["root"]) / "plugin.json")],
             "allowed_environment_names": list(PLUGIN_ENVIRONMENT_NAMES),
             "credential_environment": CREDENTIAL_ENVIRONMENT,
         })
@@ -176,11 +180,12 @@ def build_host_config(installation, packages, *, existing=None):
         "PYTHONPATH": _python_path(packages),
         "PLUGIN_CORE_ENDPOINT": bridge_endpoint,
         "PLUGIN_TLS_ROOT": str(Path(installation.ca_file)),
-        "PLUGIN_IO_TIMEOUT": "5",
-        "PLUGIN_HOOK_TIMEOUT": "5",
+        "PLUGIN_IO_TIMEOUT": "35",
+        "PLUGIN_HOOK_TIMEOUT": "40",
         "PLUGIN_HEARTBEAT_INTERVAL": "5",
         "PLUGIN_RETRY_DELAY": "1",
         "PLUGIN_LEASE_RENEW_INTERVAL": "10",
+        "PLUGIN_DIAGNOSTIC_DIRECTORY": str(diagnostics_dir.resolve()),
     }
     document = {
         "schema_version": 1,
@@ -275,7 +280,8 @@ class HostProcess:
     def running(self):
         record = self._record() or {}
         pid = record.get("pid")
-        return bool(pid) and _pid_alive(pid)
+        return bool(pid) and process_identity.matches(pid, record, self.binary,
+                                                      str(self.config_path), allow_legacy=True)
 
     def start(self, timeout=STARTUP_TIMEOUT_SECONDS):
         if self.running():
@@ -296,7 +302,8 @@ class HostProcess:
             log_stream.close()
         document = {"pid": process.pid, "started_at_ms": int(time.time() * 1000),
                     "config": str(self.config_path), "log": str(self.log_path),
-                    "probe_port": self.probe_port()}
+                    "probe_port": self.probe_port(),
+                    "pid_start_unix": services.process_start_unix(process.pid)}
         try:
             _write_private_json(self.pid_file, document)
             # The Host prints its startup line first; readiness is probed, not slept on.
@@ -332,7 +339,7 @@ class HostProcess:
     def status(self):
         record = self._record() or {}
         pid = record.get("pid")
-        alive = bool(pid) and _pid_alive(pid)
+        alive = self.running()
         value = {"outcome": "ok", "running": alive, "pid": pid,
                  "probe_port": record.get("probe_port"),
                  "log": record.get("log") or str(self.log_path)}
@@ -347,6 +354,8 @@ class HostProcess:
         if not pid or not _pid_alive(pid):
             self.pid_file.unlink(missing_ok=True)
             return {"outcome": "ok", "stopped": False}
+        if not process_identity.matches(pid, record, self.binary, str(self.config_path), allow_legacy=True):
+            raise HostError("process_not_owned", "Recorded Host PID identity changed")
         try:
             if os.getpgid(pid) == int(pid):
                 os.killpg(int(pid), signal.SIGTERM)
@@ -371,6 +380,8 @@ class HostProcess:
             if not _pid_alive(pid):
                 break
             time.sleep(0.1)
+        if _pid_alive(pid):
+            raise HostError("host_stop_failed", "Host process remains alive")
         self.pid_file.unlink(missing_ok=True)
         return {"outcome": "ok", "stopped": True, "forced": True}
 
@@ -394,13 +405,11 @@ def journal_summary(sqlite_path):
 
 
 def _pid_alive(pid):
-    try:
-        os.kill(int(pid), 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+    # kill(pid, 0) reports unreaped children as alive; a zombie is already stopped.
+    alive = services.process_alive(int(pid))
+    if not alive:
+        services.reap(int(pid))
+    return alive
 
 
 def _probe_tcp(port, timeout=0.5):

@@ -72,7 +72,11 @@
   登录/刷新/撤销必带 `Idempotency-Key`，撤销成功 204。
 - owner 请求：解析 method/path → 选资源族 → 规范化 scope（精确资源或 `RESOURCE_CATALOG/control`，
   禁止空 scope）→ 取 `x-permission` → 一次性委托 → owner RPC → typed 投影；`202` 仅表示持久受理，
-  完成状态必须查 `GET /api/v1/operations/{owner}/{id}`。
+  完成状态必须查 `GET /api/v1/operations/{owner}/{id}`。查询仅允许一个精确scope，
+  Runtime/Scheduler/Model/Host的OperationRef均保留该resource；REST小写owner选择器映射为
+  Runtime/Scheduler既有RPC的首字母大写journal名称，Model/Host保持其协议规定的小写名称；
+  owner核对持久operation归属，
+  缺失/多个scope不下发，不能用路径operation id替代资源授权。
 - 探针：`/health/live` 恒 200；`/health/ready` 仅在 business、TLS 材料与 Control→Identity
   校验/撤销通道均就绪时 200，否则 503 且不暴露组件；平台 runner 每 1s 调 `endpoint->check()`。
 - WS 建链：Upgrade 校验 GET/RFC6455/版本 13/无 body/唯一且命中 allowlist 的 Origin/socket 配额
@@ -91,7 +95,7 @@
 
 ## 6. 接口与契约
 
-- REST：`api/openapi.yaml` 当前 76 个 path、89 个 operation；67 个 `x-owner-rpc`，5 个 auth
+- REST：`api/openapi.yaml` 当前 77 个 path、90 个 operation；68 个 `x-owner-rpc`，5 个 auth
   operation 为 `x-target-owner-rpc`；覆盖 auth/health/principals/accounts/bindings/installations/
   instances/tasks/occurrences/models/actions/logs/audit/operations/resources/hosts 资源族。
 - 公开探针：`GET /health/live`、`GET /health/ready`（`servers: /`、`security: []`、
@@ -104,6 +108,21 @@
   `message.read` 必须显式授予，默认角色（含 admin）不派生。
 - 分页/幂等：`page_size`/`page_token`、`Idempotency-Key`、`expected_version`（正十进制 uint64
   字符串）；target 响应为显式 typed schema，不允许原始 proto JSON 直出（`owner_gateway/` 投影）。
+- 消息记录：`GET /api/v1/accounts/{account_id}/messages` 转发
+  `RuntimeService.ListMessageRecords`，逐次取得 `message.read` 的精确 ACCOUNT 委托；路径须为
+  canonical UUID，无 `scope` 覆盖参数，不读取 Control 本地 users 权限列表或业务数据库。
+  `direction=all|received|sent`、`status=all|received|accepted|dispatched|succeeded|failed|expired|cancelled|unknown`、
+  `conversation_id`、`limit`（默认 50，1–100）和 `cursor` 是唯一查询参数。重复/未知参数、非法
+  数值、非法编码、非空 GET body 返回 `INVALID_ARGUMENT`；非 GET/HEAD 返回 405。Runtime
+  负责按记录时间倒序、最近 7 天查询窗口与绑定账号/过滤条件的游标，Control 不再分页或过滤。
+  响应为 `{items,next_cursor,retention_days:7}`；item 显式投影文本、安全 segments 与状态，不含
+  URI、平台 metadata 或错误原文；`truncated` 标记 Runtime 为显示预算截断的内容，不改原始持久记录。收到消息为 `received`；发出记录是发送尝试，`accepted`/
+  `dispatched`/`unknown` 不等于送达；只有 `succeeded` + `KNOWN_SUCCEEDED` 可显示平台已确认成功。
+  `conversation.type` 为 protobuf 名称（如 PRIVATE/GROUP）；执行结果保持大写。
+  owner 响应若账号或嵌套会话账号与请求不符则失败关闭为 `INTERNAL`，不泄漏任何消息内容。
+  owner 错误按稳定错误映射返回，不能伪造空页。正文仅经已授权 REST 响应返回，禁止写普通日志、
+  审计或现有 metadata-only WS；HTTP 外层统一 `Cache-Control: no-store`。7 天是查询窗口，
+  不承诺改变既有 terminal receipt 物理清理周期。
 - adapter-binding 首绑：`PUT /api/v1/adapter-bindings/{accountId}` 的**首次创建**允许省略
   `expected_version`（创建语义），已存在绑定必须携带当前版本做 CAS；Control owner gateway 不按
   “缺版本”提前拒绝，交由 Runtime 判定并返回稳定 `CONFLICT`/`INVALID_ARGUMENT`（W3 G2 修复；
@@ -201,3 +220,8 @@
 - 冻结 bootstrap 契约无 delivery cancel 入口，只能靠显式 reissue、同键重放与状态查询收敛；
   reference 路径（同进程 `IControlApplication`/SQLite/reference WS）保留但带 `reference` label，
   不能作为目标进程验收证据。
+
+内置文件凭据投递在新建peer锁时使用O_EXCL确认创建者，再显式设置当前进程UID/GID和0600，
+兼容macOS临时目录继承不同组及严格umask。已有锁仍需原有owner/group/mode/nlink检查，
+不会静默修复不安全锁或绕过未知投递状态。回归见secret_delivery_test.cpp的
+newly_created_lock_ownership（实际bootstrap投递、既有不安全权限/组拒绝）。

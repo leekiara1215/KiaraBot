@@ -7,9 +7,10 @@ idempotency are Core rules; this plugin only keeps its own ``task_id`` mapping
 deterministic and reuses the same Action idempotency key for a replayed timer.
 """
 import hashlib
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta, timezone
 
-from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common, plugins_pb2 as plugins
+from google.protobuf.message import DecodeError
+from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common
 from kiarabot_sdk import Plugin, PluginError
 
 PLUGIN_ID = 'reminder'
@@ -17,10 +18,11 @@ DEFAULT_SECONDS = 60
 DEFAULT_MAX_SECONDS = 86400
 USAGE = ('usage: /remind <seconds> <text> | /remind status <task_id> | '
          '/remind cancel <task_id>')
+PAYLOAD_PREFIX = b'kiarabot-reminder-v1\0'
 
 
 def _key(event_id, suffix):
-    return 'rem:' + hashlib.sha256(event_id.encode()).hexdigest() + ':' + suffix
+    return 'rem-' + hashlib.sha256(event_id.encode()).hexdigest() + '-' + suffix
 
 
 class Reminder(Plugin):
@@ -61,7 +63,7 @@ class Reminder(Plugin):
                 if error.code == common.NOT_FOUND:
                     return f'task {parts[1]} not found.'
                 raise
-            return f'task {task.task_id} state={plugins.ScheduledTaskState.Name(task.state)}'
+            return f'task {task.task_id} state={common.ScheduledTaskState.Name(task.state)}'
         if parts[0] == 'cancel' and len(parts) == 2:
             try:
                 task = await context.task_cancel(parts[1], _key(event.event_id, 'cancel'))
@@ -69,7 +71,7 @@ class Reminder(Plugin):
                 if error.code == common.NOT_FOUND:
                     return f'task {parts[1]} not found.'
                 raise
-            return f'task {task.task_id} state={plugins.ScheduledTaskState.Name(task.state)}'
+            return f'task {task.task_id} state={common.ScheduledTaskState.Name(task.state)}'
         return await self._schedule(event, context, conversation.id, parts)
 
     async def _schedule(self, event, context, conversation_id, parts):
@@ -85,30 +87,46 @@ class Reminder(Plugin):
         limit = int(self.settings['max_seconds'])
         if not 1 <= seconds <= limit:
             return f'seconds must be between 1 and {limit}.'
-        task_id = _key(event.event_id, 'task').replace(':', '-')
-        run_at = datetime.now(timezone.utc) + timedelta(seconds=seconds)
-        await context.task_create(task_id, conversation_id, text.encode('utf-8'),
+        task_id = _key(event.event_id, 'task')
+        # Retry the same task intent after a lost response without changing its
+        # deadline/fingerprint. The Scheduler remains authoritative for overdue
+        # requests; replay never silently moves the reminder into the future.
+        run_at = event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(seconds=seconds)
+        reply = actions.ActionEnvelope(target_source=event.source, target=event.subject)
+        reply.send_message.conversation.CopyFrom(event.message_received.conversation)
+        reply.send_message.message.plain_text = text
+        payload = PAYLOAD_PREFIX + reply.SerializeToString(deterministic=True)
+        await context.task_create(task_id, conversation_id, payload,
                                   _key(event.event_id, 'create'), run_at=run_at)
         return f'scheduled task {task_id} at {run_at.isoformat()}'
 
     async def _on_timer(self, event, context):
         trigger = event.timer_triggered
-        if trigger.owner_plugin_id and trigger.owner_plugin_id != PLUGIN_ID:
+        config = context.config
+        instance_id = config.fence.instance_id if config is not None else ''
+        if instance_id and trigger.owner_plugin_id != instance_id:
             return
-        text = trigger.payload.decode('utf-8')
-        if not text:
+        if not trigger.payload:
             return
-        action = actions.ActionEnvelope(
-            action_id='rem-fire-' + trigger.task_id,
-            idempotency_key='rem:fire:' + trigger.task_id,
-            trace_id=event.trace_id,
-            requested_by=PLUGIN_ID,
-            target_source=event.source,
-            target=event.subject)
+        if not trigger.payload.startswith(PAYLOAD_PREFIX):
+            raise PluginError(common.INVALID_ARGUMENT)
+        try:
+            action = actions.ActionEnvelope.FromString(trigger.payload[len(PAYLOAD_PREFIX):])
+        except DecodeError:
+            raise PluginError(common.INVALID_ARGUMENT) from None
+        if (not action.HasField('send_message') or not action.target_source.adapter_id
+                or not action.target_source.account_id or not action.target.conversation_id
+                or action.send_message.conversation.id != action.target.conversation_id
+                or not action.send_message.message.plain_text):
+            raise PluginError(common.INVALID_ARGUMENT)
+        # The authenticated Core routes this timer to its owning instance. Timer
+        # envelopes have no message target; restore only our versioned SDK data.
+        action.action_id = 'rem-fire-' + trigger.task_id
+        action.idempotency_key = 'rem-fire-' + trigger.task_id
+        action.trace_id = event.trace_id
+        action.requested_by = PLUGIN_ID
         action.deadline.FromDatetime(
             event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5))
-        action.send_message.conversation.id = event.subject.conversation_id
-        action.send_message.message.plain_text = text
         # Duplicate timers are idempotent at Core; other failures stay visible to
         # the event ACK so the event is retried instead of silently dropped.
         await context.submit_action(action)

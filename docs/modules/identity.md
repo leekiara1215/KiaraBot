@@ -55,7 +55,7 @@ Identity 私有 PostgreSQL 库由 `kiarabot-pg-initialize` 以空库初始化；
 
 - **Login**：校验登录名映射与密码 verifier；未知用户名也做同代价假验算；成功后在单一事务写会话、access/refresh verifier、审计与回执，提交后才返回 token 对。access 15 分钟、refresh 30 天；同幂等键重放走加密收据。
 - **RefreshSession / ValidateSession / GetPrincipal**：刷新在 `session_id` 内轮换次数与 verifier，旧 refresh 进入 `consumed_refresh` 防重放；校验每次都读当前权威状态，撤销/过期/凭据失效返回 `UNAUTHENTICATED`，不允许用缓存或旧收据伪装成功。
-- **主体与凭据生命周期**：`RegisterPrincipal` 同事务创建（通常 Disabled 的）主体与 PENDING 凭据引用并记录 allowed_services；首次成功 `RotateCredential` 激活主体并交付一次性秘密（WorkloadBootstrap 为 opaque token，有效期 24 小时；Password 由服务端生成并重新派生 verifier）；`RevokeCredential` 保留历史版本，撤销后该凭据的登录/校验门禁必须失败。`GetCredentialStatus` 只返回状态/版本，不返回秘密。
+- **主体与凭据生命周期**：`RegisterPrincipal` 同事务创建（通常 Disabled 的）主体、PENDING 凭据引用和版本 1 的空授权水位，并记录 allowed_services；不创建默认 assignment。首次成功 `RotateCredential` 激活主体并交付一次性秘密（WorkloadBootstrap 为 opaque token，有效期 24 小时；Password 由服务端生成并重新派生 verifier）；`RevokeCredential` 保留历史版本，撤销后该凭据的登录/校验门禁必须失败。`GetCredentialStatus` 只返回状态/版本，不返回秘密。
 - **委托签发/交换**：`IssueDelegation` 在线校验来源会话、主体与精确权限后签发 Ed25519 JWT（正文期限 ≤56 秒），绑定 audience、主体、资源/权限子集、actor 链与客户端证书；`ExchangeDelegation` 从父证明派生收窄的子证明，业务转交最多 2 跳；`instance_id` 形式的父委托只允许管理员会话对已登记插件实例签发。两者无幂等键，重试会重新授权并可能得到新证明。
 - **在线授权检查**：`CheckAuthorization` 在 ≤1 秒窗口内读取两次当前权威状态（数据库 UTC + 可信单调时钟），窗口内主体/授权版本/判定变化即 `UNAUTHENTICATED`；返回值包含 allowed、authorization_version、checked_at，拒绝以 `PERMISSION_DENIED` 表达。该用例无写入、无缓存、无秘密收据。
 - **Assignment 与失效**：`SetAssignment`/`RevokeAssignment` 要求预期版本，角色与显式权限二选一，资源 scope 为精确集合；同一物理事务推进主体授权版本、写失效记录与 scope 行、审计与回执。撤销保留分配 ID 作为永久墓碑，不能凭新幂等键复活。
@@ -85,6 +85,33 @@ kiarabot-identity-bootstrap --config IDENTITY_CONFIG --assignments ASSIGNMENTS.j
 - **幂等/冲突语义**：库中不存在该 `assignment_id` → 创建（`expected_version` 必须省略，版本 1）；存在且内容不同 → 更新（必须带匹配的当前版本，缺省或陈旧版本返回 `CONFLICT`）；内容相同（集合语义、顺序无关）→ no-op（不写 assignment/receipt/audit/watermark）。已撤销 ID 是永久墓碑，不能重建或复活。整批原子提交：任一行失败则全部不生效。
 - **事务与输出**：每个变更在同一物理事务内写 assignment、推进目标主体 authorization version、追加 `OfflineApplyAssignment` 审计与 7 天命令回执；不写在线失效流（工具运行于服务停止的维护窗口，重启后的在线校验/快照以当前库为准）。stdout 每行 `{"assignment_id","outcome":"created|updated|unchanged","version":N}`；失败输出稳定 `{"code","message"}` 并以非零退出，不输出任何秘密。
 - **典型安装流程**：`stop Identity/Control`（或整栈）→ `kiarabot-identity-bootstrap --config ... --assignments ...` → 校验逐行输出/审计 → `start` 并让管理员重新登录验证生效。公开 REST/面板仍不提供在线 assignment 管理路由。
+
+### 5.2 单机安装器的插件实例身份激活
+
+Runtime 的实例 bootstrap 仅用于 PluginBridge，不等于 Identity 的插件主体。需要 task/model
+父委托的受管插件必须另行完成正式身份链；安装器实现为
+`scripts/desktop/instance_identity.py::register_instance_identity`，不直接修改业务表：
+
+1. 使用 §5.1 官方离线工具给已登记的 Control peer 授予该 `RESOURCE_INSTANCE` 的
+   `identity.principal.manage` / `identity.principal.read`；不授予通配范围。
+2. 经 Control mTLS 调用 `RegisterPrincipal`，固定 `principal_kind=plugin`、实例 binding
+   和 `allowed_services=[runtime]`。返回的是 Disabled 主体与 Pending 凭据。
+3. 调用既有 `RotateCredential`，匹配初始凭据版本；其应用事务激活主体并交付一次性秘密。
+   该 RPC 检查原 INSTANCE binding 上的 `identity.principal.manage`，不需要另一种凭据轮换权限。
+4. 通过 `GetPrincipalStatus` / `GetCredentialStatus` 再次核验 ID、kind、binding 和状态；随后
+   由离线 assignment 工具向已激活的插件主体授予明确的最小资源权限，并推进注册时创建的授权水位。
+   task 仅限该实例/安装，model 仅限选中的模型；父委托仍走现有管理员会话和授权检查。
+
+安装器把注册/激活的幂等键及 ID 存在私有 `config/instance-identities.json`，将一次性秘密
+保存为 `secrets/instance-identity-<instance UUID>.token`（0600），不返回秘密、不加入诊断。
+响应丢失或私有写入中断时使用原幂等键和初始版本重放；已激活且本地交付完整时不再轮换。
+绑定/kind 变化、撤销、再次禁用均拒绝继续，不自动恢复权限或复活主体。此 Identity bootstrap
+不会替代 Runtime 的实例 bootstrap；其过期不触发安装器隐式轮换，也不改变主体的 Active
+生命周期，task/model 的实际权限仍以在线委托检查和显式 assignment 为准。
+
+该组合流程没有新增 RPC、默认授权或数据库 schema。测试为
+`scripts/desktop/tests/test_instance_identity.py`，覆盖激活、响应丢失、交付写入失败、重复调用、
+绑定变化和撤销/禁用拒绝；真实链与现有 `identity_credential_daemon_test.py` 共用同一正式接口。
 
 ## 6 接口与契约
 

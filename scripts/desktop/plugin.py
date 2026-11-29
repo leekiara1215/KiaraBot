@@ -42,7 +42,7 @@ SUBSCRIPTIONS = {
 }
 PERMISSIONS = {
     "message.read", "message.send", "message.react", "message.delete", "member.read",
-    "request.read", "adapter.read", "task.schedule", "model.chat", "storage.namespace",
+    "request.read", "adapter.read", "task.schedule", "task.read", "model.chat", "storage.namespace",
     "member.mute", "member.kick", "request.approve",
 }
 MANIFEST_FIELDS = ("id", "name", "version", "api_version", "runtime", "entrypoint",

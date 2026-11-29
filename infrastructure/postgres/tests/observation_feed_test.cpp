@@ -23,6 +23,7 @@
 #include <sys/wait.h>
 
 #include "../include/kiarabot/infrastructure/postgres/factories.hpp"
+#include "../src/message_history.hpp"
 #include "../src/observation_feeds.hpp"
 #include "kiarabot/core/domain/target/event_delivery.hpp"
 #include "kiarabot/core/domain/target/observation_feed_identity.hpp"
@@ -183,6 +184,89 @@ std::uint64_t feed_changes_since(Factory& factory, t::ObservationFamily family,
   auto page = take(begun->query_observation_changes(query), "feed count page");
   begun->rollback();
   return page.changes.size();
+}
+
+void message_history_checks(RawWork& work) {
+  const auto account_a = uuid(8801);
+  const auto account_b = uuid(8802);
+  const std::string conversation = "history:%_";
+  const auto clock = wall_clock().time_since_epoch().count();
+  const auto seeded = work.run([&](pqxx::transaction_base& tx) -> t::Status {
+    const auto event = [&](const std::string& id, const std::string& account,
+                           const std::string& selected_conversation, std::int64_t time) {
+      const auto key = t::conversation_key_text(
+          {{uuid(8800)}, {account}, selected_conversation, t::ConversationKey::Kind::Private});
+      tx.exec("INSERT INTO kiarabot.events(adapter,event_id,fingerprint,conversation_key,"
+              "payload_kind,has_conversation,has_sequence,serialized_envelope,occurred_at,"
+              "state,received_at) VALUES($1,$2,decode(repeat('00',32),'hex'),$3,0,true,false,"
+              "decode('78','hex'),$4,1,$4)",
+              pqxx::params{uuid(8800), id, key, time});
+    };
+    event("history-e1", account_a, conversation, clock);
+    event("history-e2", account_a, conversation, clock);
+    event("history-foreign", account_b, conversation, clock);
+    event("history-literal", account_a, "history:aa", clock);
+    event("history-old", account_a, conversation, clock - 8LL * 24 * 3600 * 1000000000);
+    const auto action = [&](const std::string& id, int state, int outcome, int dispatched) {
+      tx.exec("INSERT INTO kiarabot.actions(action_id,owner_instance,account_id,adapter_id,"
+              "binding_version,kind,capability,idempotency_key,request_hash,serialized_envelope,"
+              "target_conversation,target_conversation_kind,deadline,created_at,updated_at,"
+              "state,execution_outcome,dispatch_state,dispatch_sequence,retain_until) "
+              "VALUES($1,$2,$3,$4,1,1,'action.send_message.text.v1',$1,"
+              "decode(repeat('00',32),'hex'),decode('78','hex'),$5,2,$6,$6,$6,$7,$8,$9::smallint,$"
+              "9::integer,$6)",
+              pqxx::params{id, uuid(8803), account_a, uuid(8800), conversation, clock, state,
+                           outcome, dispatched});
+    };
+    action("history-s1", 0, 0, 0);
+    action("history-s2", 0, 3, 1);
+    action("history-s3", 3, 3, 1);
+    action("history-s4", 1, 1, 1);
+    return std::monostate{};
+  });
+  require(std::holds_alternative<std::monostate>(seeded), "history synthetic seed");
+  t::MessageHistoryQuery query;
+  query.account_id.value = account_a;
+  query.conversation_id = conversation;
+  query.limit = 100;
+  const auto all = take(f::list_message_records(work, query), "history all");
+  require(all.size() == 6,
+          "history excludes other account/conversation and rows older than seven days");
+  query.limit = 2;
+  std::vector<std::string> paged;
+  for (int page = 0; page < 4; ++page) {
+    const auto rows = take(f::list_message_records(work, query), "history stable page");
+    if (rows.empty())
+      break;
+    for (const auto& row : rows)
+      paged.push_back(row.id);
+    query.before = t::MessageHistoryCursor{rows.back().recorded_at, rows.back().id};
+  }
+  require(paged.size() == all.size(), "equal-timestamp keyset has no omissions or repeats");
+  for (std::size_t index = 0; index < all.size(); ++index) {
+    require(paged[index] == all[index].id, "paged stable ordering matches full projection");
+  }
+  query.before.reset();
+  query.limit = 100;
+  query.direction = "received";
+  require(take(f::list_message_records(work, query), "received filter").size() == 2,
+          "incoming records visible before any plugin reply");
+  query.direction = "sent";
+  require(take(f::list_message_records(work, query), "sent filter").size() == 4,
+          "send attempts include unconfirmed and failed terminal paths");
+  for (const auto& status : {"accepted", "dispatched", "unknown", "succeeded"}) {
+    query.status = status;
+    const auto rows = take(f::list_message_records(work, query), "status filter");
+    require(rows.size() == 1 && rows[0].status == status, "status filtering precedes pagination");
+    if (query.status == "dispatched" || query.status == "unknown") {
+      require(rows[0].execution_outcome == "UNKNOWN", "unconfirmed send is never successful");
+    }
+  }
+  query.status = "all";
+  query.direction = "all";
+  query.account_id.value = account_b;
+  require(take(f::list_message_records(work, query), "other scoped account").size() == 1,
+          "exact account query sees only its own row");
 }
 
 void run(std::uint16_t port, const std::filesystem::path& root,
@@ -542,7 +626,8 @@ void run(std::uint16_t port, const std::filesystem::path& root,
                                message_baseline) == 1,
             "replayed acceptance must not append a second message");
   }
-  std::cout << "ws12 observation feed journal: ok\n";
+  message_history_checks(work);
+  std::cout << "ws12 observation feed journal and message history: ok\n";
 }
 } // namespace
 

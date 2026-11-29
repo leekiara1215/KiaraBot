@@ -98,13 +98,16 @@ std::optional<OwnerHttpResult> handle_operations(const RequestContext& context,
       return context.error(wire::INVALID_ARGUMENT, false);
     }
     wire::OperationRef reference;
-    reference.set_owner_service(owner);
+    // REST owner selectors are lowercase; existing owner RPCs use their canonical
+    // operation-journal names (Host's newer contract explicitly uses lowercase).
+    reference.set_owner_service(owner == "runtime"     ? "Runtime"
+                                : owner == "scheduler" ? "Scheduler"
+                                : owner == "model"     ? "model"
+                                                       : "host");
     reference.set_operation_id(operation_id);
-    if (owner == "host") {
-      // The scope is the only resource identity Control holds for a Host operation; the owner
-      // validates it against the stored operation and never accepts it as a relabel.
-      *reference.mutable_resource() = scope->resources(0);
-    }
+    // The exact single-resource query scope is part of every owner's operation identity.
+    // The owner compares it with its stored operation; it cannot relabel another resource.
+    *reference.mutable_resource() = scope->resources(0);
     auto delegation = context.delegate(ports.delegation_, owner, permission, *scope);
     if (const auto* failure = std::get_if<OwnerFailure>(&delegation)) {
       return context.failure(*failure);

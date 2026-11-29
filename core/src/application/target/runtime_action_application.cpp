@@ -19,10 +19,10 @@ namespace {
 constexpr std::size_t kMaximumSweepBatch = 100;
 constexpr std::size_t kMaximumMetadataPage = 100;
 constexpr std::string_view kActionResultFeature = "action.result.v1";
-constexpr std::array<std::string_view, 11> kPluginPermissions{
-    "message.read",  "message.send", "member.read",       "member.mute",
-    "member.kick",   "request.read", "request.approve",   "adapter.read",
-    "task.schedule", "model.chat",   "storage.namespace",
+constexpr std::array<std::string_view, 12> kPluginPermissions{
+    "message.read",  "message.send", "member.read",     "member.mute",
+    "member.kick",   "request.read", "request.approve", "adapter.read",
+    "task.schedule", "task.read",    "model.chat",      "storage.namespace",
 };
 constexpr std::string_view kMethodSubmit = "kiarabot.v1.PluginBridge/SubmitAction";
 constexpr std::string_view kMethodQuery = "kiarabot.v1.PluginBridge/QueryAction";

@@ -16,13 +16,39 @@ _KNOWN_STATES = {actions.ACCEPTED, actions.SUCCEEDED, actions.FAILED,
 class LocalReply(Plugin):
     def __init__(self, now=None):
         self._now = now or (lambda: datetime.now(timezone.utc))
+        self._prefix = _PREFIX
+        self._self_user_id = ''
+        self._self_user_ids = frozenset()
+
+    async def on_config(self, config, context):
+        prefix = config.values['prefix'] if 'prefix' in config.values else self._prefix
+        self_user_id = (config.values['self_user_id'] if 'self_user_id' in config.values
+                        else self._self_user_id)
+        self_user_ids = self._self_user_ids
+        if 'self_user_ids' in config.values:
+            raw_ids = config.values['self_user_ids']
+            if not isinstance(raw_ids, str) or len(raw_ids) > 2645:
+                raise PluginError(common.INVALID_ARGUMENT)
+            self_user_ids = frozenset(raw_ids.split(',')) if raw_ids else frozenset()
+            if any(not value.isascii() or not value.isdecimal() or not 5 <= len(value) <= 20
+                   for value in self_user_ids):
+                raise PluginError(common.INVALID_ARGUMENT)
+        if (not isinstance(prefix, str) or len(prefix.encode('utf-8')) > 256 or
+                not isinstance(self_user_id, str) or len(self_user_id) > 128 or
+                any(character.isspace() for character in self_user_id)):
+            raise PluginError(common.INVALID_ARGUMENT)
+        self._prefix, self._self_user_id = prefix, self_user_id
+        self._self_user_ids = self_user_ids
 
     async def on_event(self, event, context):
         if not event.HasField('message_received'):
             return
         message = event.message_received
         if (not message.message.plain_text.strip() or
+                message.message.plain_text.lstrip().startswith('/') or
                 message.sender_id == event.source.account_id or
+                (self._self_user_id and message.sender_id == self._self_user_id) or
+                message.sender_id in self._self_user_ids or
                 message.conversation.type not in
                 (common.ConversationRef.GROUP, common.ConversationRef.PRIVATE)):
             return
@@ -63,9 +89,9 @@ class LocalReply(Plugin):
         action.target.CopyFrom(event.subject)
         action.target.conversation_id = message.conversation.id
         action.send_message.conversation.CopyFrom(message.conversation)
-        budget = MAX_REPLY_BYTES - len(_PREFIX.encode('utf-8'))
+        budget = MAX_REPLY_BYTES - len(self._prefix.encode('utf-8'))
         text = message.message.plain_text.encode('utf-8')[:budget].decode('utf-8', errors='ignore')
-        action.send_message.message.plain_text = _PREFIX + text
+        action.send_message.message.plain_text = self._prefix + text
         await context.submit_action(action, timeout=min(5.0, remaining))
 
 

@@ -557,7 +557,36 @@ void test_disconnect_readiness_and_validation() {
       harness.service->stop_execution("not-an-instance", 1, 0, "command", sha("b"))));
 }
 
+void test_deployed_profile_defaults_remain_bounded() {
+  Harness harness;
+  require(std::holds_alternative<std::monostate>(harness.service->start()));
+  auto process = spec();
+  process.launch_profile.clear();
+  process.arguments.clear();
+  process.environment_names.clear();
+  require(std::holds_alternative<t::HostReceipt>(
+      harness.service->apply_desired_process(process, "defaults", sha("b"))));
+  require(harness.supervisor.specs.size() == 1);
+  const auto& launch = harness.supervisor.specs.front();
+  require(std::find(launch.environment.begin(), launch.environment.end(), "PYTHONUNBUFFERED=1") !=
+          launch.environment.end());
+  auto mixed = process;
+  mixed.environment_names = {"PYTHONUNBUFFERED"};
+  require(std::holds_alternative<t::Failure>(
+      harness.service->apply_desired_process(mixed, "mixed", sha("c"))));
+  auto unknown = process;
+  unknown.package_sha256 = std::string(64, 'f');
+  require(std::holds_alternative<t::Failure>(
+      harness.service->apply_desired_process(unknown, "unknown", sha("d"))));
+  auto mismatch = process;
+  mismatch.launch_profile = "other";
+  require(std::holds_alternative<t::Failure>(
+      harness.service->apply_desired_process(mismatch, "mismatch", sha("e"))));
+  require(harness.supervisor.specs.size() == 1);
+}
+
 void run() {
+  test_deployed_profile_defaults_remain_bounded();
   test_apply_spawn_and_idempotent_replay();
   test_validation_fails_closed_without_effect();
   test_stop_known_and_unknown_outcomes();

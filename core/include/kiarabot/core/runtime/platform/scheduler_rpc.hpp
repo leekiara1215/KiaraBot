@@ -25,12 +25,13 @@ using SchedulerPeerAuthorizer = std::function<target::Outcome<target::SchedulerC
     const v1::ResourceScope* scope)>;
 
 // P13h-1 deployment-authorized Runtime platform peer. Returned only after the real mTLS leaf and
-// deployment allowlist matched; instance/installation/account are trusted config, never request
-// fields. nullopt means "not a Runtime platform peer" and the legacy delegation authorizer runs.
+// deployment allowlist matched; instance/installation/optional account are trusted config, never
+// request fields. nullopt means "not a Runtime platform peer" and the legacy delegation authorizer
+// runs.
 struct SchedulerPlatformPeer {
   target::InstanceId instance;
   target::InstallationId installation;
-  target::ResourceId account;
+  std::optional<target::ResourceId> account;
   bool task_read = false;
   bool task_schedule = false;
 };

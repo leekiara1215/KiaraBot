@@ -236,7 +236,17 @@ read_sealed_delegation(const std::string& path, bool model_kind,
         (model_kind ? !model_permission(permission) : !task_permission(permission))) {
       return unauthenticated();
     }
-    auto raw_value = read_private_file(path);
+    std::string resolved_path = path;
+    constexpr std::string_view marker = "{instance_id}";
+    const auto marker_at = resolved_path.find(marker);
+    if (marker_at != std::string::npos) {
+      if (!canonical_uuid(context.owner.value) ||
+          resolved_path.find(marker, marker_at + marker.size()) != std::string::npos) {
+        return unauthenticated();
+      }
+      resolved_path.replace(marker_at, marker.size(), context.owner.value);
+    }
+    auto raw_value = read_private_file(resolved_path);
     if (!raw_value) {
       return unauthenticated();
     }

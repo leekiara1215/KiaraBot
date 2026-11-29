@@ -251,12 +251,7 @@ def scenario(root, port, pg_bin, binaries, client_bin):
                     allowed_services=['runtime']), timeout=10)
             require(bool(registered.principal.principal_id), 'P05b-5 instance principal')
             identity_db_env = rt.postgres(root, pg_bin, port, 'p03_identity')
-            rt.run_sql(identity_db_env,
-                       "UPDATE kiarabot.principals SET state=0 WHERE id='" +
-                       registered.principal.principal_id + "'; "
-                       "INSERT INTO kiarabot.authorizations(subject,version,invalidation_dirty) "
-                       "VALUES('" + registered.principal.principal_id +
-                       "',1,false) ON CONFLICT (subject) DO NOTHING;")
+            rt.activate_registered_principal(identity_stub, registered, identity_db_env)
             sealed_dir = root / 'p05b5-delegations'
             sealed_dir.mkdir(mode=0o700)
             token_file = root / 'p05b5-admin-token'

@@ -52,7 +52,7 @@ def main():
                     if line.startswith(('P03 assertion: ', 'P04 credential check failed at ', 'P05 exact resource failure at ', 'P08 assertion: ', 'P10 ',
                                           'P14 native single-host', 'P13h-3 ', 'P12H stage:', 'P12H debug:', 'P12H2 stage:',
                                           'P12 WS owner directory e2e ', 'P12 WS directory scale e2e ',
-                                          'P05b-4 e2e failure: ', 'P05b-4 stage: ')):
+                                          'P05b-4 e2e failure: ', 'P05b-4 stage: ', 'WS12 feed assertion: ')):
                         print(line, flush=True)
             raise RuntimeError(f'fixture command failed: {Path(command[0]).name}; '
                                f'exit={result.returncode}; output redacted')

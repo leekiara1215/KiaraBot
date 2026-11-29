@@ -74,11 +74,12 @@ kiarabot-scheduler（core/app/scheduler_main.cpp → scheduler_composition.cpp�
 - RPC 边界校验 `RequestContext`：canonical request/trace UUID、必填 deadline 且有效期限 ≤30s、写命令幂等键 16–128 字符；wire⇄domain 转换与稳定 `RpcFailure`/gRPC 状态映射在适配器，业务规则全部在应用层。
 - 普通授权：delegation 结构/audience=`scheduler`/叶证书绑定校验，owner 取 delegation subject，installation 取 permission bindings 中的 Installation resource scope；随后 Identity `CheckAuthorization`（方法+请求 scope+已知授权版本）做当前权威判定。缺 proof/installation 绑定、Identity 不可达一律 fail-closed。
 - 受限平台授权：仅 `ListTasks`/`CancelTask` 接受 Runtime 平台 peer；真实入站叶证书 SAN 必须为 `spiffe://kiarabot/runtime…` 且 DER SHA-256 命中 `runtime_peers` 项，显式要求 `task.read`/`task.schedule` 能力，请求 scope 必须恰为一个 `RESOURCE_INSTANCE` 且等于配置实例；owner/installation/account 由配置派生。未命中 allowlist 的证书回退普通 delegation 路径。
+- `runtime_peers.account_id` 可省略，支持首次连接账号前的实例卸载；提供时必须为有效 UUID，空字符串和 `null` 均拒绝。省略只移除账号匹配条件，实例及安装归属仍必需且精确匹配，证书仍只能登记一个实例；它不授予 `CreateTask`、`GetTask` 或其他方法权限，携带 delegation 的请求仍走普通授权。
 - `ListTaskChanges`/`ListOperationChanges` 只对 Control 类调用者开放，不与插件/Runtime 平台路径共享。
 
 ## 7 权限与安全
 
-- owner 隔离：跨实例的 `GetTask`/`CancelTask` 天然 `NOT_FOUND`；平台 peer 路径还要核对 installation/account，跨安装/跨账号返回 `NOT_FOUND`（不泄露存在性），缺能力返回 `PERMISSION_DENIED`。
+- owner 隔离：跨实例的 `GetTask`/`CancelTask` 天然 `NOT_FOUND`；平台 peer 路径还要核对 installation 及已配置的 account，跨安装/跨账号返回 `NOT_FOUND`（不泄露存在性），缺能力返回 `PERMISSION_DENIED`。
 - 平台 peer 路径是显式收窄豁免：只对 ListTasks/CancelTask 两个方法生效，不扩散到 CreateTask/GetTask 等其他方法，也不改变普通 delegation 行为；未登记证书不会因为“看起来是 Runtime”而被放行。
 - 时区解析不猜测 UTC 偏移：非法/不存在的 zone、DST gap/fold 都是稳定 `INVALID_ARGUMENT`，tzdata 不可用是 `UPSTREAM_UNAVAILABLE`。
 - payload 是插件提交的受管数据，不进入普通日志/审计正文；任务行只暴露给当前授权的 owner/Control scope。
@@ -103,6 +104,7 @@ kiarabot-scheduler（core/app/scheduler_main.cpp → scheduler_composition.cpp�
 ## 10 测试与验收证据
 
 - 应用/边界单测：`p10_scheduler_service`（`core/tests/platform/scheduler_service_test.cpp`：状态机、取消窗口、容量、时区 fake、due/claim）、`p10_scheduler_identity`、`p10_scheduler_rpc`、`p10_scheduler_runtime_client`（canonical UUID 与 AcceptTimerTrigger 映射）、`p10_scheduler_task_client`（Runtime→Scheduler client：无 delegation 平台路径、显式 instance scope、幂等键）。
+- 配置与生命周期限制：`service_config_test.py` 覆盖可省略 account 和非法显式值；`p10_scheduler_rpc` 覆盖无 account 的精确实例 List/Cancel、跨实例/多 scope/缺能力拒绝、delegation 不被平台路径覆盖，以及 Create/Get 不获得生命周期权限。
 - 真实 PG16.4：`p10_postgres_scheduler`（`infrastructure/postgres/tests/`：tasks/occurrences 条件写、claim、收据/审计同 UoW、容量与 due 索引）。
 - 多进程真 mTLS：`p10_timer_e2e`（`core/tests/platform/p10_timer_e2e_test.py`，RUN_SERIAL）：三进程定时交接、崩溃重启收敛、取消/到期竞争、确认丢失/重复、EXPIRED、容量矩阵、P13h-1 平台 peer 允许/拒绝矩阵。
 - Control/SDK：`p10_scheduler_rest`（真实 Control HTTPS list/get/cancel、404/CONFLICT、幂等重放）、`p10_sdk_tasks_e2e`（真实 SDK Runner + TLS PluginBridge fixture 的任务语义矩阵）、`p05b_task_chain_e2e`（真实 plugin-host + 受管 SDK 插件→Runtime→真实 Scheduler）。

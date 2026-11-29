@@ -4,8 +4,9 @@ from datetime import datetime, timedelta, timezone
 
 from kiarabot.v1 import common_pb2 as common, events_pb2 as events, plugins_pb2 as plugins
 from kiarabot_sdk import PluginError
+from kiarabot_sdk.tasks import validate_idempotency_key
 
-from reminder import create_plugin
+from reminder import create_plugin, PAYLOAD_PREFIX
 
 
 def message_event(text, event_id='event-1', conversation_id='group-1'):
@@ -23,12 +24,9 @@ def message_event(text, event_id='event-1', conversation_id='group-1'):
     return result
 
 
-def timer_event(task_id='task-1', payload=b'ping', owner='reminder', event_id='timer-1'):
+def timer_event(task_id='task-1', payload=b'', owner='instance-1', event_id='timer-1'):
     result = events.EventEnvelope(event_id=event_id, trace_id='trace-1')
     result.occurred_at.GetCurrentTime()
-    result.source.adapter_id = 'adapter'
-    result.source.account_id = 'account'
-    result.subject.conversation_id = 'group-1'
     result.timer_triggered.task_id = task_id
     result.timer_triggered.owner_plugin_id = owner
     result.timer_triggered.payload = payload
@@ -38,6 +36,7 @@ def timer_event(task_id='task-1', payload=b'ping', owner='reminder', event_id='t
 
 class Context:
     def __init__(self):
+        self.config = None
         self.created = []
         self.cancelled = []
         self.actions = []
@@ -49,7 +48,7 @@ class Context:
                                  idempotency_key=idempotency_key, run_at=run_at,
                                  local_time=local_time))
         self.tasks[task_id] = plugins.TaskResponse(task_id=task_id,
-                                                   state=plugins.SCHEDULED_TASK_PENDING)
+                                                   state=common.SCHEDULED_TASK_PENDING)
         return self.tasks[task_id]
 
     async def task_get(self, task_id, timeout=5.0):
@@ -62,7 +61,7 @@ class Context:
             raise PluginError(common.NOT_FOUND)
         self.cancelled.append((task_id, idempotency_key))
         self.tasks[task_id] = plugins.TaskResponse(task_id=task_id,
-                                                   state=plugins.SCHEDULED_TASK_CANCELLED)
+                                                   state=common.SCHEDULED_TASK_CANCELLED)
         return self.tasks[task_id]
 
     async def submit_action(self, action):
@@ -91,7 +90,11 @@ def test_schedule_creates_utc_task_and_replies():
     assert len(context.created) == 1
     created = context.created[0]
     assert created['target'] == 'group-1'
-    assert created['payload'] == b'take a break'
+    assert created['payload'].startswith(PAYLOAD_PREFIX)
+    from kiarabot.v1 import actions_pb2 as actions
+    saved = actions.ActionEnvelope.FromString(created['payload'][len(PAYLOAD_PREFIX):])
+    assert saved.send_message.message.plain_text == 'take a break'
+    assert saved.target_source.account_id == 'account'
     expected = before + timedelta(seconds=30)
     assert abs((created['run_at'] - expected).total_seconds()) < 5
     assert created['run_at'].utcoffset() == timedelta(0)
@@ -101,10 +104,13 @@ def test_schedule_creates_utc_task_and_replies():
 
 def test_same_event_produces_stable_task_and_idempotency_keys():
     first, second = Context(), Context()
-    run(create_plugin(), message_event('/remind 10 ping'), first)
-    run(create_plugin(), message_event('/remind 10 ping'), second)
+    message = message_event('/remind 10 ping')
+    run(create_plugin(), message, first)
+    run(create_plugin(), message, second)
     assert first.created[0]['task_id'] == second.created[0]['task_id']
     assert first.created[0]['idempotency_key'] == second.created[0]['idempotency_key']
+    validate_idempotency_key(first.created[0]['idempotency_key'])
+    assert first.created[0]['run_at'] == second.created[0]['run_at']
 
 
 def test_usage_and_bounds_do_not_schedule():
@@ -133,16 +139,25 @@ def test_cancel_and_status():
 
 
 def test_timer_event_replies_idempotently_and_ignores_other_owners():
+    scheduled = Context()
+    run(create_plugin(), message_event('/remind 5 ping'), scheduled)
+    timer = timer_event(payload=scheduled.created[0]['payload'])
+    assert not timer.HasField('source') and not timer.HasField('subject')
     first, second = Context(), Context()
-    run(create_plugin(), timer_event(), first)
-    run(create_plugin(), timer_event(), second)
+    run(create_plugin(), timer, first)
+    run(create_plugin(), timer, second)
     assert len(first.actions) == 1
     action = first.actions[0]
     assert action.send_message.conversation.id == 'group-1'
     assert action.send_message.message.plain_text == 'ping'
     assert action.idempotency_key == second.actions[0].idempotency_key
+    assert action.target_source.account_id == 'account'
+    assert action.target_source.adapter_id == 'adapter'
+    assert action.send_message.conversation.type == common.ConversationRef.GROUP
     foreign = Context()
-    run(create_plugin(), timer_event(owner='another-plugin'), foreign)
+    foreign.config = plugins.PluginConfig()
+    foreign.config.fence.instance_id = 'instance-1'
+    run(create_plugin(), timer_event(payload=timer.timer_triggered.payload, owner='another-instance'), foreign)
     assert foreign.actions == []
     empty = Context()
     run(create_plugin(), timer_event(payload=b''), empty)
@@ -169,3 +184,15 @@ def test_unrelated_events_are_ignored():
     run(plugin, events.EventEnvelope(event_id='status'), context)
     run(plugin, message_event('hello'), context)
     assert context.created == [] and context.actions == []
+
+
+def test_timer_rejects_malformed_or_targetless_payload():
+    import pytest
+    from kiarabot.v1 import actions_pb2 as actions
+    for payload in (b'legacy raw text', PAYLOAD_PREFIX + b'\xff',
+                    PAYLOAD_PREFIX + actions.ActionEnvelope().SerializeToString()):
+        context = Context()
+        with pytest.raises(PluginError) as failure:
+            run(create_plugin(), timer_event(payload=payload), context)
+        assert failure.value.code == common.INVALID_ARGUMENT
+        assert context.actions == []

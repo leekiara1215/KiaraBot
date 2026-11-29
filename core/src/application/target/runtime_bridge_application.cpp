@@ -208,6 +208,148 @@ public:
         actions_(dependencies.actions),
         supported_features_(std::move(dependencies.supported_features)) {}
 
+  Outcome<std::optional<InstanceConfiguration>>
+  prepare_plugin_config(const BridgeFence& fence, std::uint64_t registered_version) override {
+    try {
+      std::lock_guard<std::mutex> registration_lock(registration_slot(fence.instance.value));
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!current_generation(BridgePeerKind::Plugin, fence.instance,
+                                fence.connection_generation)) {
+          return unauthenticated();
+        }
+      }
+      auto begun = transactions_.begin();
+      if (const auto* failure = std::get_if<Failure>(&begun)) {
+        return *failure;
+      }
+      auto work = std::move(std::get<std::unique_ptr<RuntimeUnitOfWork>>(begun));
+      auto found = work->instances().find(fence.instance);
+      if (const auto* failure = std::get_if<Failure>(&found)) {
+        return *failure;
+      }
+      const auto& instance = std::get<std::optional<PluginInstance>>(found);
+      if (!instance || instance->state != LifecycleState::Active || !instance->current ||
+          !matches_config_fence(*instance->current, fence)) {
+        return unauthenticated();
+      }
+      auto stored = work->instance_configs().find(fence.instance);
+      if (const auto* failure = std::get_if<Failure>(&stored)) {
+        return *failure;
+      }
+      auto config = std::get<std::optional<InstanceConfiguration>>(stored);
+      if (!config || config->desired_version.value > registered_version) {
+        work->rollback();
+        return std::optional<InstanceConfiguration>{};
+      }
+      const bool same_fence = config->fence && *config->fence == *instance->current;
+      if (same_fence && !config->delivery_id.empty()) {
+        work->rollback();
+        return config->apply_state == ConfigApplyState::Pending
+                   ? config
+                   : std::optional<InstanceConfiguration>{};
+      }
+      auto identity = ids_.connection_id();
+      if (const auto* failure = std::get_if<Failure>(&identity)) {
+        return *failure;
+      }
+      auto sampled = work->current_time();
+      if (const auto* failure = std::get_if<Failure>(&sampled)) {
+        return *failure;
+      }
+      const auto previous = config->version;
+      config->delivery_id = std::get<ConnectionId>(identity).value;
+      config->fence = instance->current;
+      config->apply_state = ConfigApplyState::Pending;
+      config->error.reset();
+      config->observed_at = std::get<TimePoint>(sampled);
+      ++config->version.value;
+      auto saved = work->instance_configs().save(*config, previous);
+      if (const auto* failure = std::get_if<Failure>(&saved)) {
+        return *failure;
+      }
+      if (work->commit() != CommitResult::Committed) {
+        return runtime_conflict_failure();
+      }
+      return config;
+    } catch (...) {
+      return internal_failure();
+    }
+  }
+
+  Status acknowledge_plugin_config(const BridgeFence& fence, std::uint64_t config_version,
+                                   std::string_view delivery_id, bool accepted,
+                                   std::optional<ErrorCode> error) override {
+    if (!config_version || delivery_id.empty() || accepted == error.has_value()) {
+      return invalid_runtime_input();
+    }
+    try {
+      std::lock_guard<std::mutex> registration_lock(registration_slot(fence.instance.value));
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!current_generation(BridgePeerKind::Plugin, fence.instance,
+                                fence.connection_generation)) {
+          return unauthenticated();
+        }
+      }
+      auto begun = transactions_.begin();
+      if (const auto* failure = std::get_if<Failure>(&begun)) {
+        return *failure;
+      }
+      auto work = std::move(std::get<std::unique_ptr<RuntimeUnitOfWork>>(begun));
+      auto found = work->instances().find(fence.instance);
+      if (const auto* failure = std::get_if<Failure>(&found)) {
+        return *failure;
+      }
+      auto instance = std::get<std::optional<PluginInstance>>(found);
+      auto stored = work->instance_configs().find(fence.instance);
+      if (const auto* failure = std::get_if<Failure>(&stored)) {
+        return *failure;
+      }
+      auto config = std::get<std::optional<InstanceConfiguration>>(stored);
+      if (!instance || instance->state != LifecycleState::Active || !instance->current ||
+          !matches_config_fence(*instance->current, fence) || !config || !config->fence ||
+          *config->fence != *instance->current || config->delivery_id != delivery_id ||
+          config->desired_version.value != config_version) {
+        return runtime_conflict_failure();
+      }
+      const auto result = accepted ? ConfigApplyState::Applied : ConfigApplyState::Rejected;
+      if (config->apply_state != ConfigApplyState::Pending) {
+        work->rollback();
+        return config->apply_state == result && config->error == error
+                   ? Status{std::monostate{}}
+                   : Status{runtime_conflict_failure()};
+      }
+      auto sampled = work->current_time();
+      if (const auto* failure = std::get_if<Failure>(&sampled)) {
+        return *failure;
+      }
+      const auto previous = config->version;
+      config->apply_state = result;
+      config->error = error;
+      config->observed_at = std::get<TimePoint>(sampled);
+      ++config->version.value;
+      if (accepted) {
+        config->applied_version = config->desired_version;
+        const auto instance_version = instance->version;
+        instance->applied_config_version = config->desired_version;
+        ++instance->version.value;
+        auto saved = work->instances().save(*instance, instance_version);
+        if (const auto* failure = std::get_if<Failure>(&saved)) {
+          return *failure;
+        }
+      }
+      auto saved = work->instance_configs().save(*config, previous);
+      if (const auto* failure = std::get_if<Failure>(&saved)) {
+        return *failure;
+      }
+      return work->commit() == CommitResult::Committed ? Status{std::monostate{}}
+                                                       : Status{runtime_conflict_failure()};
+    } catch (...) {
+      return internal_failure();
+    }
+  }
+
   Outcome<BridgeRegistrationResult>
   register_adapter(const BridgeAdapterRegistration& request) override {
     if (request.request_id.empty() || request.trace_id.empty() || request.adapter.value.empty() ||
@@ -1022,6 +1164,22 @@ public:
         if (!record || !record->current || record->state != LifecycleState::Active) {
           continue;
         }
+        // Applied versions are historical facts, not proof that a new process has
+        // loaded its configuration. Keep queued deliveries until this exact
+        // registration fence has acknowledged the current desired snapshot.
+        // Instances without a configuration row use the plugin's defaults.
+        auto configuration = work->instance_configs().find(instance);
+        if (const auto* failure = std::get_if<Failure>(&configuration)) {
+          work->rollback();
+          return transient(*failure);
+        }
+        const auto& config = std::get<std::optional<InstanceConfiguration>>(configuration);
+        if (config && (config->apply_state != ConfigApplyState::Applied || !config->fence ||
+                       *config->fence != *record->current ||
+                       config->desired_version != record->desired_version ||
+                       config->applied_version != config->desired_version)) {
+          continue;
+        }
         DeliveryClaimRequest request;
         request.instance = instance;
         request.fence = *record->current;
@@ -1174,6 +1332,12 @@ public:
   }
 
 private:
+  static bool matches_config_fence(const Fence& stored, const BridgeFence& wire) {
+    return stored.instance == wire.instance && stored.runtime_epoch == wire.runtime_epoch &&
+           stored.execution_generation == wire.execution_generation &&
+           stored.connection_generation == wire.connection_generation;
+  }
+
   Status authorization_gate(BridgePeerKind kind, const InstanceId& instance,
                             std::uint64_t expected_version, TimePoint now) {
     const auto key = bridge_key(kind, instance);

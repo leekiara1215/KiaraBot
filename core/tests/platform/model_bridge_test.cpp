@@ -104,6 +104,22 @@ TlsMaterial make_tls_material() {
 // implemented. Business surfaces unused by this fixture fail closed.
 class FakeBridge final : public target::RuntimeBridgeApplication {
 public:
+  std::optional<target::InstanceConfiguration> configuration;
+  target::Outcome<std::optional<target::InstanceConfiguration>>
+  prepare_plugin_config(const target::BridgeFence&, std::uint64_t) override {
+    return configuration;
+  }
+  target::Status acknowledge_plugin_config(const target::BridgeFence&, std::uint64_t version,
+                                           std::string_view delivery, bool accepted,
+                                           std::optional<target::ErrorCode> error) override {
+    if (!configuration || version != configuration->desired_version.value ||
+        delivery != configuration->delivery_id || !accepted || error) {
+      return bridge_failure(target::ErrorCode::InvalidArgument);
+    }
+    ++config_mutations;
+    configuration.reset();
+    return std::monostate{};
+  }
   bool grant_model_chat = true;
   std::optional<target::InstallationId> installation;
   std::vector<std::string> features{"host.model.v1"};
@@ -149,6 +165,7 @@ public:
       }
     }
     result.enabled_features = request.supported_features;
+    result.desired_config_version = configuration ? configuration->desired_version.value : 0;
     result.required_api_version = "kiarabot.plugin.v1";
     result.required_protocol_version = "kiarabot.v1";
     return result;
@@ -1200,12 +1217,57 @@ void run() {
 
 } // namespace
 
+void plugin_configuration() {
+  for (const bool stale : {false, true}) {
+    Fixture fixture;
+    target::InstanceConfiguration record;
+    record.desired_version = target::ResourceVersion{7};
+    record.delivery_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    fixture.app.configuration = record;
+    PluginConnection connection(fixture, "configuration-ack", {}, {"plugin.config.v1"});
+    wire::CoreToPlugin delivered;
+    require(connection.stream->Read(&delivered) && delivered.has_config(), "config delivered");
+    require(delivered.config().config_version() == 7 && delivered.config().version() == "7" &&
+                delivered.config().delivery_id() == record.delivery_id &&
+                delivered.config().fence().SerializeAsString() ==
+                    connection.authorization.fence().SerializeAsString(),
+            "config binds version, delivery and current fence");
+    wire::PluginToCore frame;
+    frame.mutable_fence()->CopyFrom(connection.authorization.fence());
+    frame.set_connection_proof(connection.authorization.proof());
+    auto* ack = frame.mutable_config_ack();
+    ack->mutable_fence()->CopyFrom(connection.authorization.fence());
+    ack->set_version("7");
+    ack->set_config_version(7);
+    ack->set_delivery_id(record.delivery_id);
+    ack->set_accepted(true);
+    if (stale) {
+      ack->mutable_fence()->set_connection_generation(999);
+    }
+    require(connection.stream->Write(frame), "config ACK written");
+    if (stale) {
+      connection.close(grpc::StatusCode::INVALID_ARGUMENT);
+      require(fixture.app.config_mutations == 0, "stale ACK never reaches application");
+    } else {
+      frame.clear_config_ack();
+      frame.mutable_heartbeat();
+      require(connection.stream->Write(frame), "heartbeat after config ACK");
+      wire::CoreToPlugin response;
+      require(connection.stream->Read(&response) && response.has_heartbeat_ack(),
+              "stream remains usable after applied config");
+      connection.close();
+      require(fixture.app.config_mutations == 1, "one config mutation");
+    }
+  }
+}
+
 int main() {
   try {
     host_request_shapes();
     run();
     streaming();
     reconnect_unary_regression();
+    plugin_configuration();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;
