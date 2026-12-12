@@ -24,6 +24,10 @@ qq-start-adapter、qq-stop-adapter；message-list。
   `qq_accounts` 列出保存的 QQ、适配器配置和连接状态，`native_qq_account` 标识内置登录位置关联的账号。
   `qq/qq_connection` 为兼容默认账号视图。旧版单账号配置在读取时导入列表，下次保存时持久化，
   沿用原资源 UUID、适配器身份、历史和现有令牌。连接以自有进程和该 QQ 号码的真实 readiness 为准。
+* 产品命令与插件授权续期进程复用本实例的 Control 管理员会话。同一时刻只允许一个进程
+  登录或轮换令牌。访问和续期令牌保存在本机用户专用的 `run/` 目录，供并发调用复用，
+  不进入备份、诊断或界面。访问令牌到期后优先续期，续期凭据失效时重新登录。
+  登录或续期受限时，所有这些进程共同等待冷却结束。
 * stop即使安装未完成也尽力停止可证明属于本实例的组件。正常关闭先提交插件Stopped、
   等待正式Runtime查询所返回持久Host成功停止回执，再停止Host/adapter/QQ和服务。
   本地用户启用意图仍保留，下次start在Host就绪后恢复Running。

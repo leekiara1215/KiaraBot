@@ -391,6 +391,33 @@ test('message read failure is not an empty success and keeps last observed recor
   try{await tick();document.querySelector('[data-page="messages"]').click();await tick();assert.match(document.querySelector('#message-results').textContent,/upstream_unavailable/);assert.doesNotMatch(document.querySelector('#message-results').textContent,/暂无符合/);document.querySelector('[data-messages="refresh"]').click();await tick();assert.equal(document.querySelectorAll('.message-card').length,1);document.querySelector('[data-messages="refresh"]').click();await tick();assert.match(document.querySelector('#message-results').textContent,/保留上次读取/);assert.match(document.querySelector('#message-results').textContent,/upstream_timeout/);assert.equal(document.querySelectorAll('.message-card').length,1);}finally{dom.window.close();}
 });
 
+test('message login rate limit keeps the QQ connection visible and pauses polling',async()=>{
+  const account={account_id:'22222',connection:{connected:true}};
+  let reads=0;
+  const {dom,document,intervals}=setup({...readyStatus,qq_accounts:[account]},{
+    'message-list':async()=>++reads===1
+      ? {ok:false,code:'RATE_LIMITED',data:{retry_after_seconds:60}}
+      : ok({account_id:account.account_id,connected:true,items:[item('recovered')],next_cursor:''})
+  });
+  try {
+    const now=dom.window.Date.now();
+    dom.window.Date.now=()=>now;
+    await tick();
+    document.querySelector('[data-page="messages"]').click();await tick();
+    const results=document.querySelector('#message-results');
+    assert.match(results.textContent,/当前查询：QQ 22222 · 适配器已连接/);
+    assert.match(results.textContent,/工作台请求暂时受限/);
+    const poll=intervals.find(timer=>timer.delay===5000).callback;
+    poll();await tick();
+    assert.equal(reads,1);
+    dom.window.Date.now=()=>now+60001;
+    poll();await tick();
+    assert.equal(reads,2);
+    assert.ok(results.querySelector('[data-record-id="recovered"]'));
+    assert.doesNotMatch(results.textContent,/暂时受限/);
+  } finally {dom.window.close();}
+});
+
 test('automatic message refresh preserves filter input, pauses for inspection and older pages',async()=>{
   let reads=0;
   const {dom,document,intervals}=setup(readyStatus,{'message-list':async(payload)=>{reads++;return ok({items:[item(payload.cursor?'older':'new')],next_cursor:'next',account_id:'22222',connected:true});}});

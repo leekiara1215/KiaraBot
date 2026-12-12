@@ -6,20 +6,25 @@ request shapes the Control target handler expects. Tests run with the system Pyt
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import messaging  # noqa: E402
+import layout  # noqa: E402
 
 
 def generate_self_signed(directory):
@@ -46,11 +51,13 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(length) or b"{}") if length else None
 
-    def _send(self, status, payload):
+    def _send(self, status, payload, *, retry_after=None):
         encoded = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
+        if retry_after is not None:
+            self.send_header("Retry-After", str(retry_after))
         self.end_headers()
         self.wfile.write(encoded)
 
@@ -59,7 +66,21 @@ class _Handler(BaseHTTPRequestHandler):
         body = self._body()
         state["requests"].append(("POST", self.path, self.headers.get("Idempotency-Key"), body))
         if self.path == "/api/v1/auth/login":
-            self._send(200, {"access_token": "test-token", "refresh_token": "r"})
+            if state.get("login_limited"):
+                self._send(429, {"code": "RATE_LIMITED"}, retry_after=90)
+                return
+            self._send(200, {"access_token": state.get("login_token", "test-token"),
+                             "expires_in": 600, "refresh_token": "initial-refresh-token"})
+            return
+        if self.path == "/api/v1/auth/refresh":
+            if state.get("refresh_revoked"):
+                self._send(401, {"code": "UNAUTHENTICATED"})
+                return
+            if state.pop("refresh_failure", False):
+                self._send(503, {"code": "UPSTREAM_UNAVAILABLE"})
+                return
+            self._send(200, {"access_token": "rotated-access-token", "expires_in": 600,
+                             "refresh_token": "rotated-refresh-token"})
             return
         if self.path == "/api/v1/accepted":
             self._send(202, {"operation": {"operation_id": "op-1"}})
@@ -103,6 +124,9 @@ class _Handler(BaseHTTPRequestHandler):
         state = self.server.state
         state["requests"].append(("GET", self.path, None, None))
         if self.path == "/api/v1/health":
+            if self.headers.get("Authorization") == "Bearer " + state.get("revoked", ""):
+                self._send(401, {"code": "UNAUTHENTICATED"})
+                return
             self._send(200, {"state": "HEALTHY"})
             return
         if "/bootstrap-deliveries/" in self.path:
@@ -163,6 +187,9 @@ class _InstallationStub:
     def __init__(self, fixture):
         self.fixture = fixture
         self.data_dir = fixture.root
+        self.layout = SimpleNamespace(run_dir=fixture.root / "run")
+        self.layout_module = layout
+        self.installation = {"install_id": "test-installation"}
 
     @property
     def control_url(self):
@@ -194,6 +221,73 @@ class ControlClientTest(unittest.TestCase):
         self.assertEqual(login[1], "/api/v1/auth/login")
         self.assertIsNotNone(login[2], "login must carry an Idempotency-Key")
         self.assertEqual(login[3]["username"], "administrator")
+
+    def shared_client(self):
+        return messaging.ControlClient(_InstallationStub(self.fixture), share_session=True)
+
+    def login_count(self):
+        return sum(path == messaging.LOGIN_PATH for _, path, *_ in self.fixture.server.state["requests"])
+
+    def test_fresh_clients_share_one_login_and_replace_a_rejected_token(self):
+        first, second = self.shared_client(), self.shared_client()
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(lambda client: client.health(), (first, second))),
+                             [{"state": "HEALTHY"}] * 2)
+        self.assertEqual(self.login_count(), 1)
+        state = self.fixture.server.state
+        state.update(revoked="test-token", login_token="new-test-token", refresh_revoked=True)
+        self.assertEqual(first.health()["state"], "HEALTHY")
+        self.assertEqual(second.health()["state"], "HEALTHY")
+        self.assertEqual(self.login_count(), 2)
+        cache = self.fixture.root / "run" / "control-session.json"
+        self.assertEqual(stat.S_IMODE(cache.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(cache.parent.stat().st_mode), 0o700)
+        self.assertEqual(layout.read_private_json(cache)["usable_seconds"], 595)
+        self.assertEqual(layout.read_private_json(cache)["refresh_token"], "initial-refresh-token")
+        session = layout.read_private_json(cache)
+        session["issued"] -= 601
+        layout.write_private_json(cache, session)
+        self.assertEqual(self.shared_client().health()["state"], "HEALTHY")
+        self.assertEqual(self.login_count(), 3)
+
+    def test_expiring_access_token_rotates_once_with_same_retry_key_across_processes(self):
+        response = self.shared_client().login()
+        self.assertNotIn("initial-refresh-token", json.dumps(response))
+        cache = self.fixture.root / "run" / "control-session.json"
+        session = layout.read_private_json(cache)
+        session["issued"] -= 601
+        layout.write_private_json(cache, session)
+        self.fixture.server.state["refresh_failure"] = True
+        with self.assertRaisesRegex(messaging.ControlError, "UPSTREAM_UNAVAILABLE"):
+            self.shared_client().health()
+        first, second = self.shared_client(), self.shared_client()
+        with ThreadPoolExecutor(2) as pool:
+            self.assertEqual(list(pool.map(lambda client: client.health(), (first, second))),
+                             [{"state": "HEALTHY"}] * 2)
+        attempts = [entry for entry in self.fixture.server.state["requests"]
+                    if entry[1] == messaging.REFRESH_PATH]
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0][2], attempts[1][2])
+        self.assertEqual(self.login_count(), 1)
+        session = layout.read_private_json(cache)
+        self.assertEqual(session["refresh_token"], "rotated-refresh-token")
+        self.assertNotIn("refresh_key", session)
+
+    def test_login_rate_limit_is_shared_and_clears_after_cooldown(self):
+        self.fixture.server.state["login_limited"] = True
+        for _ in range(3):
+            with self.assertRaisesRegex(messaging.ControlError, "RATE_LIMITED") as raised:
+                self.shared_client().health()
+            self.assertEqual(raised.exception.retry_after_seconds, 90)
+        self.assertEqual(self.login_count(), 1)
+        cache = self.fixture.root / "run" / "control-session.json"
+        cooldown = layout.read_private_json(cache)
+        self.assertNotIn("token", cooldown)
+        cooldown["issued"] = time.time() - 91
+        layout.write_private_json(cache, cooldown)
+        self.fixture.server.state["login_limited"] = False
+        self.assertEqual(self.shared_client().health()["state"], "HEALTHY")
+        self.assertEqual(self.login_count(), 2)
 
     def test_create_account_carries_catalog_and_idempotency_key(self):
         account = self.client.create_account("qq", "10001", display_name="trial")

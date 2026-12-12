@@ -243,7 +243,8 @@ class Product:
 
     def client(self):
         if self._client is None:
-            self._client = messaging.ControlClient(messaging.Installation(self.layout.data_dir))
+            self._client = messaging.ControlClient(
+                messaging.Installation(self.layout.data_dir), share_session=True)
         return self._client
 
     def require_installed(self):
@@ -1447,6 +1448,8 @@ def main(argv=None):
         message = getattr(error, 'detail', error.__class__.__name__)
         result = {'ok': False, 'code': stable, 'message': str(message)[:1000],
                   'data': getattr(error, 'data', {})}
+        if isinstance(error, messaging.ControlError) and error.retry_after_seconds is not None:
+            result['data'] = {'retry_after_seconds': error.retry_after_seconds}
         code = 3 if stable in ('install_blocked', 'unknown_outcome', 'operation_in_progress') else 1
     print(json.dumps(result, ensure_ascii=False))
     return code

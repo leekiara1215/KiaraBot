@@ -6,7 +6,7 @@ const names = {overview:'总览',qq:'QQ 接入',messages:'消息记录',personas
 const actionNames = {status:'读取状态',install:'安装本机运行环境',start:'启动服务',stop:'停止服务',doctor:'运行环境检查',diagnostics:'导出诊断报告',backup:'创建备份',restore:'恢复备份','trust-ca':'信任本机证书','plugin-import':'安装插件','plugin-enable':'启动插件','plugin-disable':'停止插件','plugin-uninstall':'卸载插件','plugin-config':'保存插件配置','model-config':'保存模型配置','qq-detect':'检测 QQ 组件','qq-install':'下载并准备 QQ 组件','qq-start':'启动 QQ 登录','qq-stop':'停止 QQ 组件','qq-logout':'退出 QQ 并重新准备扫码','message-list':'读取消息记录','persona-list':'读取人设','persona-import':'导入人设','persona-save':'保存草稿','persona-select':'应用人设','qq-connect':'连接 QQ 账号','qq-save-adapter':'保存适配器配置','qq-start-adapter':'连接账号适配器','qq-stop-adapter':'断开账号适配器','qq-status':'检查 QQ 状态','qq-login-view':'读取登录二维码','admin-password':'读取初始管理员密码','plugin-list':'读取插件状态'};
 actionNames['model-switch']='切换回复模型';
 const builtinMeta = {'local-reply':{name:'固定回复',icon:'↩',description:'验证消息收发闭环，收到文本后发送确认回复。'},'ai-reply':{name:'AI 回复',icon:'✦',description:'通过模型网关回复消息，模型服务和密钥可稍后配置。'},reminder:{name:'定时提醒',icon:'◷',description:'通过任务调度服务创建提醒，并在到期时发送消息。'}};
-const emptyMessageState = () => ({items:[],nextCursor:'',loaded:false,loading:false,error:null,older:false,filters:{direction:'all',status:'',conversation_id:''},updatedAt:null});
+const emptyMessageState = () => ({items:[],nextCursor:'',loaded:false,loading:false,error:null,older:false,filters:{direction:'all',status:'',conversation_id:''},updatedAt:null,retryAt:0});
 const model = {page:'overview',info:null,status:null,qq:null,plugins:null,busy:false,busyAt:0,doctor:null,latestPath:null,messageAccount:null,messages:emptyMessageState()};
 const personaState={account:'', selected:'', data:null, draft:null, loading:false};
 const personaFields=[
@@ -116,7 +116,7 @@ async function refresh(render=true) {
     $('#version').textContent=`v${model.info.version}`;
     if(model.status?.installed){await readQQStatus();observedQQ=true;}
     if(!render&&model.page==='qq'){updateQQAccount();updateQQAccounts();}
-    if(!render&&model.page==='messages')updateMessageAccountOptions();
+    if(!render&&model.page==='messages'){updateMessageAccountOptions();updateMessageAccountStatus();}
     if(render||(model.page==='overview'&&model.status?.installed&&!document.activeElement?.matches('input,textarea,select')))renderPage();
   }catch(error){feedback('无法连接桌面运行环境',String(error?.message||error),true);renderPage();}
   finally{model.refreshing=false;if(observedQQ)maybeAutoConnect();}
@@ -412,17 +412,40 @@ function renderMessageResults() {
   const state=model.messages;
   return `${state.error?`<div class="note warn" role="alert">读取失败：${esc(state.error)}。${state.loaded?'以下保留上次读取的记录。':'尚未取得消息记录。'}<button class="button compact" data-messages="refresh">重试</button></div>`:''}<p class="subtitle" id="message-refresh-state">${state.loading?'正在读取…':state.updatedAt?`最后读取 ${esc(state.updatedAt)} · ${state.older?'正在查看较早记录，自动刷新已暂停':'每 5 秒刷新；编辑筛选条件时暂停'}`:'等待读取'}</p>${state.items.length?`<div class="message-list">${renderMessageSources(state.items)}</div>`:state.loaded&&!state.error?'<div class="empty-state"><h2>暂无符合条件的记录</h2><p>确认账号已连接后，从另一个 QQ 发送测试消息，或调整筛选条件。</p></div>':''}${state.nextCursor?`<button class="button" data-messages="more" ${state.loading?'disabled':''}>加载更早的记录</button>`:''}`;
 }
-function updateMessageResults(){const element=$('#message-results');if(element)element.innerHTML=`<p class="subtitle">${esc(model.messages.accountId?`当前查询：QQ ${model.messages.accountId}`:'尚无绑定账号')} · ${model.messages.connected?'适配器已连接':'适配器未连接'}</p>`+renderMessageResults();document.querySelectorAll('[data-messages], #message-filters button[type="submit"]').forEach(button=>{button.disabled=model.messages.loading||model.busy;});}
+function messageAccountStatus() {
+  const state=model.messages;
+  const selected=messageAccount();
+  const account=model.status?.qq_accounts?selected:(state.accountId||selected);
+  if(!account)return model.status?'尚无绑定账号':'等待检查 QQ 账号';
+  const observed=qqAccounts().find(row=>row.account_id===account)?.connection?.connected;
+  const connected=observed??(state.accountId===account?state.connected:undefined);
+  const label=connected===true?'适配器已连接':connected===false?'适配器未连接':'适配器状态未知';
+  return `当前查询：QQ ${account} · ${label}`;
+}
+function updateMessageAccountStatus() {
+  const element=$('#message-account-status');
+  if(element)element.textContent=messageAccountStatus();
+}
+function renderMessageAccountStatus() {
+  return `<p id="message-account-status" class="subtitle">${esc(messageAccountStatus())}</p>`;
+}
+function updateMessageResults() {
+  const element=$('#message-results');
+  if(element)element.innerHTML=renderMessageAccountStatus()+renderMessageResults();
+  document.querySelectorAll('[data-messages], #message-filters button[type="submit"]').forEach(button=>{
+    button.disabled=model.messages.loading||model.busy;
+  });
+}
 function renderMessages() {
   const filters=model.messages.filters;
   const options=(entries,value)=>entries.map(([id,label])=>`<option value="${id}" ${id===value?'selected':''}>${label}</option>`).join('');
   return heading('每次收发，都有记录。','查看收到的消息、发出的回复与实际执行结果。','MESSAGE HISTORY','<button class="button" data-messages="refresh">刷新最新记录</button>')+
-    `<div class="note">记录范围为最近 7 天，从适配器连接成功后接收或提交的消息开始，不包含连接前的 QQ 历史。发送中与结果未知均不代表发送成功；媒体仅显示类型与文本。</div><section class="card"><form id="message-filters" class="message-filters"><label class="field">QQ 账号<select id="message-account" ${messageAccount()?'':'disabled'}>${messageAccountOptions()}</select></label><label class="field">方向<select name="direction">${options([['all','全部方向'],['received','收到'],['sent','发送']],filters.direction)}</select></label><label class="field">状态<select name="status">${options([['','全部状态'],...Object.entries(messageStates).map(([k,v])=>[k,v[0]])],filters.status)}</select></label><label class="field">会话编号<input name="conversation_id" value="${esc(filters.conversation_id)}" placeholder="精确匹配会话编号" maxlength="256" autocomplete="off"></label><button class="button primary" type="submit">应用筛选</button></form><div id="message-results" aria-live="polite">${renderMessageResults()}</div></section>`;
+    `<div class="note">记录范围为最近 7 天，从适配器连接成功后接收或提交的消息开始，不包含连接前的 QQ 历史。发送中与结果未知均不代表发送成功；媒体仅显示类型与文本。</div><section class="card"><form id="message-filters" class="message-filters"><label class="field">QQ 账号<select id="message-account" ${messageAccount()?'':'disabled'}>${messageAccountOptions()}</select></label><label class="field">方向<select name="direction">${options([['all','全部方向'],['received','收到'],['sent','发送']],filters.direction)}</select></label><label class="field">状态<select name="status">${options([['','全部状态'],...Object.entries(messageStates).map(([k,v])=>[k,v[0]])],filters.status)}</select></label><label class="field">会话编号<input name="conversation_id" value="${esc(filters.conversation_id)}" placeholder="精确匹配会话编号" maxlength="256" autocomplete="off"></label><button class="button primary" type="submit">应用筛选</button></form><div id="message-results" aria-live="polite">${renderMessageAccountStatus()}${renderMessageResults()}</div></section>`;
 }
 async function readMessages(mode='refresh') {
   const state=model.messages;
   if(model.busy||state.loading||(mode==='auto'&&model.refreshing))return;
-  if(mode==='auto'&&(state.older||$('#modal').open||document.hidden||document.activeElement?.matches('input,textarea,select')||$('#message-results details[open]')||model.page!=='messages'))return;
+  if(mode==='auto'&&(Date.now()<state.retryAt||state.older||$('#modal').open||document.hidden||document.activeElement?.matches('input,textarea,select')||$('#message-results details[open]')||model.page!=='messages'))return;
   const cursor=mode==='more'?state.nextCursor:'';
   if(mode==='more'&&!cursor)return;
   state.loading=true;updateMessageResults();
@@ -434,12 +457,18 @@ async function readMessages(mode='refresh') {
     const result=await invokeNative('product_action',{action:'message-list',payload});
     if(state!==model.messages)return;
     if(payload.account_id&&result.ok&&result.data?.account_id!==payload.account_id)throw new Error('message_account_mismatch');
+    if(!result.ok&&result.code==='RATE_LIMITED'){
+      const delay=result.data?.retry_after_seconds;
+      state.retryAt=Date.now()+(Number.isFinite(delay)&&delay>0?delay:60)*1000;
+      state.error='工作台请求暂时受限，请稍后重试';
+      return;
+    }
     if(!result.ok)throw new Error(`${result.code||'message_list_failed'}${result.message?' · '+result.message:''}`);
     if(!Array.isArray(result.data?.items))throw new Error('message_list_invalid_response');
     state.accountId=result.data.account_id;state.connected=result.data.connected===true;
     const items=cursor?[...state.items,...result.data.items]:result.data.items;
     state.items=[...new Map(items.map(item=>[item.id,item])).values()];
-    state.nextCursor=result.data.next_cursor||'';state.loaded=true;state.error=null;state.older=Boolean(cursor);
+    state.nextCursor=result.data.next_cursor||'';state.loaded=true;state.error=null;state.older=Boolean(cursor);state.retryAt=0;
     state.updatedAt=new Date().toLocaleTimeString('zh-CN');
   } catch(error){state.error=String(error.message||error);}
   finally{state.loading=false;if(state===model.messages)updateMessageResults();}

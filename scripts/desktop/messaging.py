@@ -33,11 +33,15 @@ from scripts/tests without parsing prose.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import http.client
 import json
+import math
 import os
 import secrets
 import ssl
+import stat
 import subprocess
 import sys
 import time
@@ -55,6 +59,10 @@ RETRYABLE_CODES = frozenset({"UPSTREAM_UNAVAILABLE", "TIMEOUT", "RATE_LIMITED"})
 
 CREDENTIALS_DIRECTORY_NAME = "credentials"
 BOOTSTRAP_RECIPIENTS_NAME = "bootstrap-recipients.json"
+LOGIN_PATH = "/api/v1/auth/login"
+REFRESH_PATH = "/api/v1/auth/refresh"
+# The local Identity login window is one minute. Some 429s report only a generic Retry-After.
+LOGIN_COOLDOWN_SECONDS = 60
 
 
 class MessagingError(Exception):
@@ -82,6 +90,10 @@ class MessagingError(Exception):
 
 class ControlError(MessagingError):
     """A stable HTTP error from Control (or a transport failure talking to it)."""
+
+    def __init__(self, *args, retry_after_seconds=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.retry_after_seconds = retry_after_seconds
 
 
 def _load_desktop_modules():
@@ -236,7 +248,8 @@ class ControlClient:
     """Minimal stable-code HTTPS client for the Control REST surface."""
 
     def __init__(self, installation=None, *, base_url=None, ca_file=None,
-                 admin_password_file=None, username="administrator", timeout=20.0):
+                 admin_password_file=None, username="administrator", timeout=20.0,
+                 share_session=False):
         self.installation = installation or Installation()
         self.base_url = (base_url or self.installation.control_url).rstrip("/")
         parsed = _parse_https_url(self.base_url)
@@ -249,6 +262,13 @@ class ControlClient:
         self._context = ssl.create_default_context(cafile=str(self.ca_file))
         self._token = None
         self._token_deadline = 0.0
+        self._shared_session = None
+        if share_session:
+            if any(value is not None for value in (base_url, ca_file, admin_password_file)):
+                raise ValueError("shared Control sessions require installation credentials")
+            self._shared_session = self.installation.layout.run_dir / "control-session.json"
+            self._session_binding = [self.installation.installation["install_id"],
+                                     self.base_url, self.username]
 
     # -- transport -----------------------------------------------------------------------
     def _connection(self):
@@ -276,6 +296,7 @@ class ControlClient:
                 response = connection.getresponse()
                 raw = response.read()
                 status = response.status
+                retry_after = response.getheader("Retry-After", "")
             except (OSError, ssl.SSLError) as error:
                 last = ControlError(
                     "UPSTREAM_UNAVAILABLE", "control transport failure: %s" % error.__class__.__name__
@@ -312,6 +333,9 @@ class ControlClient:
                 "control request %s %s failed" % (method, path),
                 status=status,
                 request_id=request_id,
+                retry_after_seconds=int(retry_after) if (
+                    status == 429 and retry_after.isascii() and retry_after.isdigit()
+                    and len(retry_after) <= 9) else None,
             )
             if attempt + 1 < attempts and idempotency_key and code in RETRYABLE_CODES:
                 time.sleep(min(0.2 * (2 ** attempt), 1.0))
@@ -326,26 +350,135 @@ class ControlClient:
         except ControlError as error:
             if error.status != 401:
                 raise
-            self._token = None
-            return self.request(method, path, token=self.token(), **kwargs)
+            return self.request(method, path, token=self.token(rejected=token), **kwargs)
 
     # -- session -------------------------------------------------------------------------
-    def login(self):
-        password = _read_secret_text(self.admin_password_file)
-        body = {"username": self.username, "password": password}
+    @staticmethod
+    def _valid_token(token):
+        return isinstance(token, str) and 0 < len(token) <= 4096 and all(
+            "!" <= char <= "~" for char in token)
+
+    def _auth(self, path, body, key):
         parsed = self.request(
-            "POST", "/api/v1/auth/login", body=body,
-            idempotency_key=str(uuid.uuid4()), expected=(200,), retries=0,
+            "POST", path, body=body, idempotency_key=key, expected=(200,), retries=0,
         )
         token = parsed.get("access_token") if isinstance(parsed, dict) else None
-        if not token:
-            raise MessagingError("login_response_invalid", "login returned no access_token")
-        self._token = token
-        self._token_deadline = time.monotonic() + 300.0
-        return {"outcome": "ok", "username": self.username, "expires_hint_seconds": 300}
+        if not self._valid_token(token):
+            raise MessagingError("login_response_invalid", "Control returned an invalid access token")
+        expires = parsed.get("expires_in", 300)
+        if type(expires) is not int or not 0 <= expires <= 2147483647:
+            raise MessagingError("login_response_invalid", "Control returned an invalid token expiry")
+        refresh = parsed.get("refresh_token")
+        if self._shared_session is not None and not self._valid_token(refresh):
+            raise MessagingError("login_response_invalid", "Control returned an invalid refresh token")
+        return token, expires, refresh
 
-    def token(self):
-        if self._token is None or time.monotonic() >= self._token_deadline:
+    def _login(self):
+        password = _read_secret_text(self.admin_password_file)
+        body = {"username": self.username, "password": password}
+        return self._auth(LOGIN_PATH, body, str(uuid.uuid4()))
+
+    @contextmanager
+    def _session_lock(self):
+        path = self._shared_session.with_suffix(".lock")
+        self.installation.layout_module.ensure_private_directory(path.parent)
+        descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(descriptor)
+            if not (stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+                    and stat.S_IMODE(info.st_mode) == 0o600):
+                raise MessagingError("secret_unusable", "Control session lock is not owner-only")
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(descriptor)
+
+    def _read_shared_session(self):
+        layout_module = self.installation.layout_module
+        try:
+            session = layout_module.read_private_json(self._shared_session, required=False)
+        except layout_module.LayoutError as error:
+            if error.code != "state_malformed":
+                raise
+            session = None
+        if isinstance(session, dict) and session.get("binding") == self._session_binding:
+            return session
+        return {}
+
+    def _renew_session(self, session):
+        refresh = session.get("refresh_token")
+        if self._valid_token(refresh):
+            # Rotation consumes the old refresh token. Keep its idempotency key
+            # across lost responses and process restarts until a new pair is saved.
+            if not session.get("refresh_key"):
+                session["refresh_key"] = str(uuid.uuid4())
+                self.installation.layout_module.write_private_json(self._shared_session, session)
+            try:
+                return self._auth(REFRESH_PATH, {"refresh_token": refresh}, session["refresh_key"])
+            except ControlError as error:
+                if error.status != 401:
+                    raise
+                session.pop("refresh_token")
+                session.pop("refresh_key")
+                self.installation.layout_module.write_private_json(self._shared_session, session)
+        return self._login()
+
+    def _load_shared_token(self, rejected):
+        layout_module = self.installation.layout_module
+        with self._session_lock():
+            session = self._read_shared_session()
+            now = time.time()
+            issued = session.get("issued")
+            if type(issued) in (int, float) and 0 < issued <= now:
+                available = session.get("usable_seconds")
+                token = session.get("token")
+                if (type(available) in (int, float) and now - issued < available <= 2147483647
+                        and self._valid_token(token) and token != rejected):
+                    self._token_deadline = time.monotonic() + available - (now - issued)
+                    return token
+                wait = session.get("retry_seconds")
+                if type(wait) is int and now - issued < wait:
+                    raise ControlError("RATE_LIMITED", "Control login is temporarily rate limited",
+                                       status=429, retryable=True,
+                                       retry_after_seconds=math.ceil(wait - (now - issued)))
+            state = {"binding": self._session_binding}
+            try:
+                token, expires, refresh = self._renew_session(session)
+            except ControlError as error:
+                if error.code == "RATE_LIMITED":
+                    error.retry_after_seconds = max(LOGIN_COOLDOWN_SECONDS,
+                                                    error.retry_after_seconds or 0)
+                    if self._valid_token(session.get("refresh_token")):
+                        state.update(refresh_token=session["refresh_token"],
+                                     refresh_key=session["refresh_key"])
+                    state.update(issued=time.time(), retry_seconds=error.retry_after_seconds)
+                    layout_module.write_private_json(self._shared_session, state)
+                raise
+            available = self._usable_seconds(expires)
+            state.update(issued=now, usable_seconds=available, token=token, refresh_token=refresh)
+            layout_module.write_private_json(self._shared_session, state)
+            self._token_deadline = time.monotonic() + max(0, available - (time.time() - now))
+            return token
+
+    @staticmethod
+    def _usable_seconds(expires):
+        return expires - min(5, expires / 2)
+
+    def login(self):
+        if self._shared_session is not None:
+            self.token()
+            expires = max(0, int(self._token_deadline - time.monotonic()))
+        else:
+            self._token, expires, _ = self._login()
+            self._token_deadline = time.monotonic() + self._usable_seconds(expires)
+        return {"outcome": "ok", "username": self.username, "expires_hint_seconds": expires}
+
+    def token(self, *, rejected=None):
+        if self._token is not None and self._token != rejected and time.monotonic() < self._token_deadline:
+            return self._token
+        if self._shared_session is not None:
+            self._token = self._load_shared_token(rejected)
+        else:
             self.login()
         return self._token
 

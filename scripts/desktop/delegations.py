@@ -44,6 +44,16 @@ def load_refresher(layout):
     return module
 
 
+def refresh_scope(refresher, client, config, kind, permissions, model_id):
+    token = client.token()
+    try:
+        refresher._refresh(config, token, kind, permissions, model_id)
+    except refresher.sealed_delegation.SealedDelegationError as error:
+        if str(error) != 'identity_UNAUTHENTICATED':
+            raise
+        refresher._refresh(config, client.token(rejected=token), kind, permissions, model_id)
+
+
 def refresh(layout):
     document = lm.read_private_json(layout.config_dir / 'desktop-product.json', required=False) or {}
     items = [item for item in document.get('plugins', []) if not item.get('uninstalled') and not item.get('delete_operation') and item.get('desired') == 'DESIRED_RUNNING']
@@ -56,8 +66,7 @@ def refresh(layout):
     if not selected:
         return 0
     refresher = load_refresher(layout)
-    client = messaging.ControlClient(messaging.Installation(layout.data_dir))
-    client.login()
+    client = messaging.ControlClient(messaging.Installation(layout.data_dir), share_session=True)
     output = layout.data_dir / 'delegations'
     lm.ensure_private_directory(output)
     count = 0
@@ -69,10 +78,11 @@ def refresh(layout):
                   'instance_id': item['instance_id'], 'installation_id': item['id'],
                   'output_dir': str(output)}
         if 'task.schedule' in permissions:
-            refresher._refresh(config, client.token(), 'task', [name for name in ('task.schedule', 'task.read') if name in permissions], None)
+            refresh_scope(refresher, client, config, 'task',
+                          [name for name in ('task.schedule', 'task.read') if name in permissions], None)
             count += 1
         if 'model.chat' in permissions and document.get('model_id'):
-            refresher._refresh(config, client.token(), 'model', ['model.chat'], document['model_id'])
+            refresh_scope(refresher, client, config, 'model', ['model.chat'], document['model_id'])
             count += 1
     return count
 
