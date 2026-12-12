@@ -3,8 +3,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from kiarabot.v1 import common_pb2 as common, events_pb2 as events, plugins_pb2 as plugins
-from kiarabot_sdk import PluginError
+from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common, events_pb2 as events, plugins_pb2 as plugins
+from kiarabot_sdk import PluginError, reply_pacing
 
 from ai_reply import create_plugin
 
@@ -74,6 +74,45 @@ def test_unknown_provider_outcome_does_not_repeat_model_call():
     assert len(context.calls) == 1
     assert context.actions == []
     assert list(context.storage.values()) == [b'']
+
+
+def test_long_reply_waits_between_parts_and_only_draws_random_delay_for_first(monkeypatch):
+    plugin, context = create_plugin(), Context()
+    message = event()
+    text = '你好' * 500 + '再见'
+    order = []
+    random_draws = []
+
+    async def model_chat(*args, **kwargs):
+        return SimpleNamespace(text=text)
+
+    async def sleep(delay):
+        order.append(delay)
+
+    async def submit(action):
+        order.append(action.send_message.message.plain_text)
+        context.actions.append(action)
+        return SimpleNamespace(status=actions.SUCCEEDED)
+
+    async def query_action(*, idempotency_key):
+        if any(action.idempotency_key == idempotency_key for action in context.actions):
+            return SimpleNamespace(status=actions.SUCCEEDED)
+        raise PluginError(common.NOT_FOUND)
+
+    def uniform(low, high):
+        random_draws.append((low, high))
+        return 30.0
+
+    monkeypatch.setattr(context, 'model_chat', model_chat)
+    monkeypatch.setattr(context, 'submit_action', submit)
+    monkeypatch.setattr(context, 'query_action', query_action, raising=False)
+    monkeypatch.setattr(reply_pacing, 'sleep', sleep)
+    monkeypatch.setattr(reply_pacing, 'uniform', uniform)
+    asyncio.run(plugin.on_event(message, context))
+    asyncio.run(plugin.on_event(message, context))
+    assert random_draws == [(0.0, 30.0)]
+    assert order == [36.0, text[:1000], 1.0, '再见']
+    assert len({action.idempotency_key for action in context.actions}) == 2
 
 
 def test_rejected_model_configuration_preserves_previous_alias():

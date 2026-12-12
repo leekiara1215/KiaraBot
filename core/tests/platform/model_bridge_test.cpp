@@ -139,6 +139,9 @@ public:
   register_adapter(const target::BridgeAdapterRegistration&) override {
     return bridge_failure(target::ErrorCode::CapabilityNotSupported);
   }
+  target::Status adapter_heartbeat(const target::BridgeFence&) override {
+    return bridge_failure(target::ErrorCode::CapabilityNotSupported);
+  }
   target::Outcome<target::BridgeRegistrationResult>
   register_plugin(const target::BridgePluginRegistration& request) override {
     ++registrations;

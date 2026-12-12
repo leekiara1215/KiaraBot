@@ -168,6 +168,8 @@ Runtime 私有数据；Control、桌面宿主、面板不读取数据库或 NapC
 发送方向表示发送记录。`accepted` 尚未派发；`dispatched` 已派发且 `execution_outcome=UNKNOWN`；
 `succeeded` 仅来源于已保存的成功结果；`failed/expired/cancelled` 保留其事实；已过期但可能
 执行过的 Action 显示 `unknown`，不得显示已送达。`platform_message_id` 仅在实际记录提供时返回。
+出站派发要求适配器当前连接拥有有效的在线租约。已鉴权的 AdapterBridge 心跳在持久化续租后才回 ACK，
+旧连接代次无法续租。
 正文投影只解析统一 Event/Action Envelope，输出文本/安全段描述，不返回媒体 URI、平台 metadata
 或原始上游错误文本。展示内容最多 32 KiB、128 段，按 UTF-8 边界截断并显式返回 `truncated=true`，
 段 ID 另有 8 KiB 总预算，原持久 Envelope 不改写。页面按 JSON 最坏转义估算控制在约 512 KiB，提前结束时游标指向最后

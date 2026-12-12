@@ -48,7 +48,8 @@ _launcher_spec.loader.exec_module(kiarabot)
 ACTIONS = frozenset(('status', 'install', 'start', 'stop', 'doctor', 'diagnostics',
                     'backup', 'restore', 'admin-password', 'trust-ca', 'plugin-list',
                     'plugin-import', 'plugin-enable', 'plugin-disable', 'plugin-uninstall',
-                    'plugin-config', 'model-config', 'model-status', 'model-catalog', 'qq-detect', 'qq-install',
+                    'plugin-config', 'model-config', 'model-status', 'model-catalog', 'model-switch',
+                    'qq-detect', 'qq-install',
                     'qq-start', 'qq-stop', 'qq-status', 'qq-connect', 'qq-login-view',
                     'qq-logout', 'qq-save-adapter', 'qq-start-adapter', 'qq-stop-adapter',
                     'message-list', 'persona-list', 'persona-import', 'persona-save', 'persona-select'))
@@ -1284,7 +1285,7 @@ class Product:
             return {'configuration': None, 'account_balance': []}
         config = result['config']
         return {'configuration': {'alias': config['alias'], 'endpoint': config['endpoint'],
-                                  'model': config['provider_model'],
+                                  'model': config['provider_model'], 'version': config['version'],
                                   'secret_configured': result['secret_configured'] is True},
                 'account_balance': [{'currency': entry['currency'], 'amount': entry['amount']}
                                     for entry in result.get('account_balance', [])]}
@@ -1306,6 +1307,27 @@ class Product:
                 address != model_catalog_address(result['config']['endpoint'])):
             raise ProductError('model_catalog_unavailable', 'Provider model catalog is unavailable')
         return result['provider_catalog']
+
+    def model_switch(self, payload):
+        self.require_installed()
+        model = text(payload.get('model'), 'model', maximum=128)
+        expected = payload.get('expected_version')
+        if not isinstance(expected, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', expected):
+            raise ProductError('input_invalid', 'Invalid model configuration version')
+        model_id = self.registry().get('model_id')
+        result = self.read_model_configuration(model_id) if model_id else None
+        if not result or not result['secret_configured']:
+            raise ProductError('model_not_configured', '请先在模型服务保存模型和 API Key。')
+        config = result['config']
+        if config['version'] != expected:
+            raise ProductError('CONFLICT', '模型配置已更新，请重新打开切换窗口。')
+        if config['provider_model'] != model:
+            update = {**config, 'provider_model': model}
+            self.client().request_authenticated(
+                'PUT', '/api/v1/models/' + model_id,
+                body={'config': update, 'expected_version': expected},
+                idempotency_key=str(uuid.uuid4()))
+        return {'model': model}
 
     def model_config(self, payload):
         self.require_installed()
@@ -1371,7 +1393,7 @@ class Product:
                   'plugin-import': self.import_plugin, 'plugin-list': self.plugin_list,
                   'plugin-uninstall': self.uninstall_plugin, 'plugin-config': self.plugin_config,
                   'model-config': self.model_config, 'model-status': self.model_status,
-                  'model-catalog': self.model_catalog,
+                  'model-catalog': self.model_catalog, 'model-switch': self.model_switch,
                   'qq-connect': self.connect_qq,
                   'qq-save-adapter': self.save_qq_adapter, 'qq-start-adapter': self.start_qq_adapter,
                   'qq-stop-adapter': self.stop_qq_adapter,

@@ -31,7 +31,7 @@ def test_model_status_reads_legacy_model_and_projects_only_public_fields(tmp_pat
             'resources': [{'kind': 'RESOURCE_MODEL', 'id': 'legacy-model'}]}
         return {
             'config': {'alias': 'deepseek', 'endpoint': 'https://api.deepseek.com/chat/completions',
-                       'provider_model': 'deepseek-test', 'secret': 'must-not-leak'},
+                       'provider_model': 'deepseek-test', 'version': '2', 'secret': 'must-not-leak'},
             'secret_configured': True,
             'account_balance': [{'currency': 'CNY', 'amount': '0.00', 'secret': 'must-not-leak'}],
         }
@@ -39,7 +39,7 @@ def test_model_status_reads_legacy_model_and_projects_only_public_fields(tmp_pat
     monkeypatch.setattr(instance, 'client', lambda: SimpleNamespace(request_authenticated=read))
     assert instance.dispatch('model-status', {'include_balance': True}) == {
         'configuration': {'alias': 'deepseek', 'endpoint': 'https://api.deepseek.com/chat/completions',
-                          'model': 'deepseek-test', 'secret_configured': True},
+                          'model': 'deepseek-test', 'version': '2', 'secret_configured': True},
         'account_balance': [{'currency': 'CNY', 'amount': '0.00'}],
     }
 
@@ -84,6 +84,31 @@ def test_model_catalog_reuses_saved_key_only_for_matching_endpoint(tmp_path, mon
     assert instance.dispatch('model-catalog', {'base_url': 'https://api.deepseek.com/'}) == {
         'model_ids': ['available-id']}
     assert seen == [False, False, True]
+
+
+def test_model_switch_preserves_configuration_and_requires_current_version(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save({'model_id': 'saved-model', 'plugins': []})
+    config = {'model_id': 'saved-model', 'alias': 'custom', 'provider_kind': 'openai_chat_completions',
+              'endpoint': 'https://example.com/v1/chat/completions', 'provider_model': 'old',
+              'timeout_ms': 23000, 'max_concurrency': 7, 'version': '9'}
+    monkeypatch.setattr(instance, 'read_model_configuration',
+                        lambda _: {'config': config, 'secret_configured': True})
+    calls = []
+
+    def update(method, path, *, body, idempotency_key):
+        calls.append((method, path, body))
+        assert idempotency_key
+
+    monkeypatch.setattr(instance, 'client', lambda: SimpleNamespace(request_authenticated=update))
+    with pytest.raises(product.ProductError) as conflict:
+        instance.model_switch({'model': 'new', 'expected_version': '8'})
+    assert conflict.value.code == 'CONFLICT'
+    assert instance.model_switch({'model': 'old', 'expected_version': '9'}) == {'model': 'old'}
+    assert calls == []
+    assert instance.dispatch('model-switch', {'model': 'new', 'expected_version': '9'}) == {'model': 'new'}
+    assert calls == [('PUT', '/api/v1/models/saved-model',
+                      {'config': {**config, 'provider_model': 'new'}, 'expected_version': '9'})]
 
 
 def test_model_catalog_with_draft_key_reads_the_same_origin_without_redirect(tmp_path, monkeypatch):

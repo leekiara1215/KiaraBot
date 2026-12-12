@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime, timezone
 
 from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common
-from kiarabot_sdk import Plugin, PluginError
+from kiarabot_sdk import Plugin, PluginError, reply_pacing
 
 PLUGIN_ID = 'local-reply'
 MAX_REPLY_BYTES = 4096
@@ -91,8 +91,12 @@ class LocalReply(Plugin):
         action.send_message.conversation.CopyFrom(message.conversation)
         budget = MAX_REPLY_BYTES - len(self._prefix.encode('utf-8'))
         text = message.message.plain_text.encode('utf-8')[:budget].decode('utf-8', errors='ignore')
-        action.send_message.message.plain_text = self._prefix + text
-        await context.submit_action(action, timeout=min(5.0, remaining))
+        reply = self._prefix + text
+        if await reply_pacing.wait_for_reply(reply, deadline, now=self._now):
+            action.send_message.message.plain_text = reply
+            remaining = (deadline - self._now()).total_seconds()
+            if remaining > 0:
+                await context.submit_action(action, timeout=min(5.0, remaining))
 
 
 def create():

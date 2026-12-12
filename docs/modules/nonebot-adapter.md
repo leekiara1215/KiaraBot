@@ -42,7 +42,7 @@ NapCatQQ ── OneBot V11 正向 WebSocket ──► NoneBot2 进程
 | `status.py` | 通过持久 outbox 上报 `AdapterStatusChanged` 状态迁移 |
 | `platform_errors.py` | OneBot `retcode` → 稳定 `ErrorCode` 分类 |
 
-适配器为单进程单事件循环：outbox 与 action journal 都只有单一 owner；Runtime 帧由 reader 持续读取，空闲时仍能接收 Action/回执。
+适配器为单进程单事件循环：outbox 与 action journal 都只有单一 owner；Runtime 帧由 reader 持续读取，空闲时仍能接收 Action/回执。Runtime 在确认每次已鉴权的适配器心跳前，将对应连接代次的在线租约续至服务器当前时间后 90 秒，维持空闲连接的出站派发资格。
 
 ## 4 数据模型与持久化
 

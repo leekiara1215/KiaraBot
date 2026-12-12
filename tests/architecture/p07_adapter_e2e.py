@@ -445,7 +445,16 @@ async def async_main(args) -> int:
                     lambda: psql('SELECT instance,connection_generation FROM kiarabot.adapters'
                                  ).stdout.strip() not in (b'',),
                     'adapter bridge registration', 30)
-                await asyncio.sleep(0.3)
+                generation_query = 'SELECT connection_generation FROM kiarabot.adapters'
+                initial_generation = psql(generation_query).stdout.strip()
+                # Simulate an idle adapter reaching its original 90-second crash lease. The
+                # heartbeat must renew it on the same connection before sending the next Action.
+                psql('UPDATE kiarabot.adapters SET online_until=heartbeat_at')
+                await p06.wait_until(
+                    lambda: psql('SELECT online_until>heartbeat_at FROM kiarabot.adapters'
+                                 ).stdout.strip() == b't',
+                    'adapter heartbeat renews persisted presence', 40)
+                assert psql(generation_query).stdout.strip() == initial_generation
                 # The adapter event ingress runs separately: one mapped platform message must be
                 # durably ACKed by Runtime and fan out to the subscribed plugin below.
                 first_frame = message_event(70001, 'hello')

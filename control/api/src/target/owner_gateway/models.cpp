@@ -61,6 +61,7 @@ Json model_configuration_json(const wire::ModelConfiguration& value) {
               {"endpoint", value.endpoint()},
               {"provider_model", value.provider_model()},
               {"timeout_ms", value.timeout_ms()},
+              {"max_concurrency", value.max_concurrency()},
               {"version", uint64_text(value.version())}};
 }
 Json operation_ref_json(const wire::OperationRef& value) {

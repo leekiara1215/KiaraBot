@@ -60,6 +60,40 @@ test('server-controlled plugin names are escaped',async()=>{
   try{await tick();document.querySelector('[data-page="plugins"]').click();await tick();assert.match(document.querySelector('#content').textContent,/<img src=x/);assert.equal(document.querySelector('#content img'),null);assert.equal(dom.window.compromised,undefined);}finally{dom.window.close();}
 });
 
+test('QQ account list switches the saved reply model with its current version', async () => {
+  const endpoint='https://api.deepseek.com/chat/completions';
+  const changed=[];
+  const {dom,document,calls}=setup({installed:true,running:true,phase:'complete',services:{},plugins:[]},{
+    'model-status':async()=>({ok:true,data:{configuration:{
+      model:'current-model',endpoint,secret_configured:true,version:'8'
+    }}}),
+    'model-catalog':async()=>({ok:true,data:{model_ids:['other-model']}}),
+    'model-switch':async(payload)=>{changed.push(payload);return {ok:true,data:{model:payload.model}};},
+  });
+  try{
+    await tick();
+    document.querySelector('[data-page="qq"]').click();
+    await tick();
+    document.querySelector('#qq-switch-model').click();
+    await tick();
+    const form=document.querySelector('#qq-model-form');
+    const select=document.querySelector('#qq-model-select');
+    const submit=form.querySelector('button[type=submit]');
+    assert.equal(select.value,'current-model');
+    assert.match(document.querySelector('#modal-body').textContent,/本机 QQ 账号共用/);
+    assert.equal(submit.disabled,true);
+    assert.equal(JSON.stringify(calls.find(call=>call.args.action==='model-catalog').args.payload),
+      JSON.stringify({base_url:endpoint}));
+    select.value='other-model';
+    select.dispatchEvent(new dom.window.Event('change'));
+    assert.equal(submit.disabled,false);
+    form.dispatchEvent(new dom.window.Event('submit',{cancelable:true}));
+    await tick();
+    assert.equal(JSON.stringify(changed),JSON.stringify([{model:'other-model',expected_version:'8'}]));
+    assert.equal(document.querySelector('#modal').open,false);
+  }finally{dom.window.close();}
+});
+
 test('provider presets auto-load their catalogs after key entry and submit the selected model', async () => {
   const presets = [
     ['openai', 'https://api.openai.com/v1', 'openai-live-fixture'],

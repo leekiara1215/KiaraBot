@@ -208,6 +208,8 @@ public:
   virtual Status authorize_frame(BridgePeerKind kind, const BridgeAuthorization& current,
                                  const BridgeFence& fence, const std::array<std::byte, 32>& proof,
                                  TimePoint now) = 0;
+  // Record presence for an already authenticated AdapterBridge heartbeat.
+  virtual Status adapter_heartbeat(const BridgeFence& fence) = 0;
   // Idempotent cleanup after the stream ends; only removes the still-current connection. An
   // Adapter stream end additionally ends the durable presence projection immediately (the online
   // window is only a crash lease) through the Runtime owner UoW; a projection write fault is

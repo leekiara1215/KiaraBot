@@ -310,7 +310,7 @@ async def run_loop(report, workdir):
         options = sdk_runtime.Options(
             endpoint=plugin_runtime.endpoint, token=plugin_runtime.token,
             tls_root_cert=plugin_runtime.root_cert, instance_id=PLUGIN_INSTANCE_ID,
-            io_timeout=5.0, hook_timeout=5.0, heartbeat_interval=5.0, retry_delay=0.1,
+            io_timeout=5.0, hook_timeout=45.0, heartbeat_interval=5.0, retry_delay=0.1,
         )
         runner = sdk_runtime.Runner(manifest, plugin, options)
         plugin_task = asyncio.create_task(runner.run(stop_event))
@@ -410,7 +410,7 @@ async def run_loop(report, workdir):
 
         # -- wait for the plugin Action to reach the platform ------------------------------
         stage("waiting for plugin reply Action at the fake platform")
-        deadline = time.monotonic() + 30.0
+        deadline = time.monotonic() + 45.0
         while time.monotonic() < deadline:
             replies = onebot.replies()
             if replies:

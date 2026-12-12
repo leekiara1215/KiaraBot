@@ -30,6 +30,7 @@ const ACTIONS: &[&str] = &[
     "model-config",
     "model-status",
     "model-catalog",
+    "model-switch",
     "qq-detect",
     "qq-install",
     "qq-start",

@@ -181,7 +181,7 @@ def build_host_config(installation, packages, *, existing=None):
         "PLUGIN_CORE_ENDPOINT": bridge_endpoint,
         "PLUGIN_TLS_ROOT": str(Path(installation.ca_file)),
         "PLUGIN_IO_TIMEOUT": "35",
-        "PLUGIN_HOOK_TIMEOUT": "40",
+        "PLUGIN_HOOK_TIMEOUT": "140",
         "PLUGIN_HEARTBEAT_INTERVAL": "5",
         "PLUGIN_RETRY_DELAY": "1",
         "PLUGIN_LEASE_RENEW_INTERVAL": "10",

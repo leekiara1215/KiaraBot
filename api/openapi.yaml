@@ -6138,6 +6138,10 @@ components:
         timeout_ms:
           type: integer
           minimum: 0
+        max_concurrency:
+          type: integer
+          minimum: 1
+          description: Configured maximum number of concurrent model requests.
         version:
           "$ref": "#/components/schemas/TargetPositiveUint64"
       x-contract-status: not_implemented

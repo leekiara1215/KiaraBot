@@ -1,11 +1,51 @@
 """SDK-only example. An uncertain model call needs manual recovery, never replay."""
 import hashlib
 import json
-from datetime import timedelta, timezone
+from asyncio import sleep
+from datetime import datetime, timedelta, timezone
 
 from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common
 from kiarabot_sdk import Plugin, PluginError
-from kiarabot_sdk import desktop_context
+from kiarabot_sdk import desktop_context, reply_pacing
+
+REPLY_PART_LENGTH = 1000
+MAX_REPLY_PARTS = 3
+
+
+def reply_parts(answer):
+    for remaining_parts in range(MAX_REPLY_PARTS, 1, -1):
+        length = max(REPLY_PART_LENGTH, (len(answer) + remaining_parts - 1) // remaining_parts)
+        if len(answer) <= length:
+            break
+        start = length // 2
+        boundary = answer.rfind('\n', start, length)
+        if boundary < 0:
+            boundary = answer.rfind(' ', start, length)
+        if boundary >= 0:
+            length = boundary + 1
+        yield answer[:length]
+        answer = answer[length:]
+    if answer:
+        yield answer
+
+
+async def existing_part(context, key):
+    try:
+        return await context.query_action(idempotency_key=key)
+    except PluginError as error:
+        if error.code != common.NOT_FOUND:
+            raise
+        return None
+
+
+async def confirm_part(context, result, key, deadline):
+    until = min(deadline, datetime.now(timezone.utc) + timedelta(seconds=15))
+    while result.status == actions.ACCEPTED:
+        if datetime.now(timezone.utc) >= until:
+            raise PluginError(common.TIMEOUT, True)
+        await sleep(1)
+        result = await context.query_action(idempotency_key=key)
+    return result.status == actions.SUCCEEDED
 
 
 class AiReply(Plugin):
@@ -90,16 +130,32 @@ class AiReply(Plugin):
         if not saved:
             return  # Prior request is ambiguous; do not bill the model twice.
         persona, answer = (json.loads(saved[5:]) if saved.startswith(b'\0ctx:') else (None, saved.decode()))
-        action = actions.ActionEnvelope(action_id=key, idempotency_key=key + '-reply',
-            trace_id=event.trace_id, requested_by='ai-reply', target_source=event.source,
-            target=event.subject)
-        action.deadline.FromDatetime(event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5))
-        action.send_message.conversation.CopyFrom(event.message_received.conversation)
-        action.send_message.message.plain_text = answer
-        await context.submit_action(action)
+        deadline = event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5)
+        parts = tuple(reply_parts(answer))
+        for index, part in enumerate(parts):
+            identifier = key if index == 0 else f'{key}-{index + 1}'
+            action_key = identifier + '-reply'
+            result = await existing_part(context, action_key) if len(parts) > 1 else None
+            if result is None:
+                if not await reply_pacing.wait_for_reply(part, deadline, first=index == 0):
+                    return
+                result = await self.submit_part(context, event, identifier, action_key, deadline, part)
+            if index + 1 < len(parts) and not await confirm_part(context, result, action_key, deadline):
+                return
         if endpoint and persona:
             await desktop_context.exchange(endpoint, event, 'commit', prompt=prompt,
                                            persona=persona, answer=answer)
+
+    @staticmethod
+    async def submit_part(context, event, identifier, action_key, deadline, part):
+        action = actions.ActionEnvelope(
+            action_id=identifier, idempotency_key=action_key,
+            trace_id=event.trace_id, requested_by='ai-reply', target_source=event.source,
+            target=event.subject)
+        action.deadline.FromDatetime(deadline)
+        action.send_message.conversation.CopyFrom(event.message_received.conversation)
+        action.send_message.message.plain_text = part
+        return await context.submit_action(action)
 
 
 def create_plugin():

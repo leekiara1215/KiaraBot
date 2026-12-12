@@ -824,6 +824,11 @@ public:
       }
       const auto body = frame.body_case();
       if (body == v1::AdapterToCore::kHeartbeat) {
+        auto renewed = application_.adapter_heartbeat(state.authorization.fence);
+        if (const auto* rejected = std::get_if<target::Failure>(&renewed)) {
+          status = rejected_status(*rejected);
+          break;
+        }
         v1::CoreToAdapter response;
         fence_to_wire(state.authorization.fence, response.mutable_fence());
         fill_heartbeat_ack(response.mutable_heartbeat_ack());

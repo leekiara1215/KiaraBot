@@ -435,7 +435,7 @@ class Chain:
             "PLUGIN_TLS_ROOT": str(self.installation.ca_file),
             "PLUGIN_INSTANCE_ID": instance_id,
             "PLUGIN_IO_TIMEOUT": "5",
-            "PLUGIN_HOOK_TIMEOUT": "5",
+            "PLUGIN_HOOK_TIMEOUT": "45",
             "PLUGIN_HEARTBEAT_INTERVAL": "5",
             "PLUGIN_RETRY_DELAY": "0.5",
             "KIARABOT_PLUGIN_BOOTSTRAP": credential,
@@ -479,7 +479,7 @@ class Chain:
         return {"pid": self.plugin_process.pid, "log": str(log_path)}
 
     # -- message loop -------------------------------------------------------------------
-    def inject_and_wait_reply(self, onebot, text=DEFAULT_MESSAGE_TEXT, timeout=20.0,
+    def inject_and_wait_reply(self, onebot, text=DEFAULT_MESSAGE_TEXT, timeout=45.0,
                               max_attempts=3):
         group_id = str(self.state.get("trial_group_id") or TRIAL_GROUP_ID)
         attempts = []
@@ -832,7 +832,7 @@ def build_parser():
     e2e.add_argument("--data-dir", default=argparse.SUPPRESS)
     e2e.add_argument("--platform-account-id", default="10001")
     e2e.add_argument("--text", default=DEFAULT_MESSAGE_TEXT)
-    e2e.add_argument("--reply-timeout", type=float, default=20.0)
+    e2e.add_argument("--reply-timeout", type=float, default=45.0)
     e2e.add_argument("--max-attempts", type=int, default=3)
     e2e.add_argument("--adapter-only", action="store_true",
                      help="verify real-stack adapter ingress only (plugin bootstrap delivery is "

@@ -11,7 +11,7 @@ from datetime import timedelta, timezone
 
 from google.protobuf.message import DecodeError
 from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common
-from kiarabot_sdk import Plugin, PluginError
+from kiarabot_sdk import Plugin, PluginError, reply_pacing
 
 PLUGIN_ID = 'reminder'
 DEFAULT_SECONDS = 60
@@ -125,11 +125,9 @@ class Reminder(Plugin):
         action.idempotency_key = 'rem-fire-' + trigger.task_id
         action.trace_id = event.trace_id
         action.requested_by = PLUGIN_ID
-        action.deadline.FromDatetime(
-            event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5))
         # Duplicate timers are idempotent at Core; other failures stay visible to
         # the event ACK so the event is retried instead of silently dropped.
-        await context.submit_action(action)
+        await self._submit_reply(event, context, action)
 
     async def _reply(self, event, context, text):
         reply = event.message_received
@@ -140,11 +138,16 @@ class Reminder(Plugin):
             requested_by=PLUGIN_ID,
             target_source=event.source,
             target=event.subject)
-        action.deadline.FromDatetime(
-            event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5))
         action.send_message.conversation.CopyFrom(reply.conversation)
         action.send_message.message.plain_text = text
-        await context.submit_action(action)
+        await self._submit_reply(event, context, action)
+
+    @staticmethod
+    async def _submit_reply(event, context, action):
+        deadline = event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5)
+        action.deadline.FromDatetime(deadline)
+        if await reply_pacing.wait_for_reply(action.send_message.message.plain_text, deadline):
+            await context.submit_action(action)
 
 
 def create_plugin():

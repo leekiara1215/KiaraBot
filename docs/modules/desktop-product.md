@@ -55,6 +55,10 @@ qq-start-adapter、qq-stop-adapter；message-list。
   `endpoint`、`model`、`secret_configured`）或 `null`，以及 `account_balance`
   金额列表（不可读时为空）。产品层只转发已授权的脱敏字段，查询余额复用 Model 服务中的密钥。
   读取配置遇到 Control 故障时沿用其稳定错误码，尚无已登记模型或控制端返回 NOT_FOUND 时返回空配置。
+* model-switch 输入 `{model, expected_version}`，按 `model-status` 返回的版本更新当前共享模型的供应商模型 ID，
+  保持资源 UUID、服务商、密钥、端点和启用状态。配置已被修改时要求重新读取。
+  切换后新的模型调用读取更新后的配置，无需重启回复插件。人设及会话记忆由本机按账号和会话保存，与模型配置独立。
+* 桌面受管插件的回调超时为 140 秒，容纳模型计算及随附回复插件的消息间隔。
 * model-catalog 输入 `{base_url, api_key?}`，返回 `{model_ids}`。填写新密钥时由本机原生后端
   对该地址发起只读目录请求。省略密钥时只允许与当前保存端点匹配的请求，由 Model 服务使用原密钥。
   目录需使用 HTTPS 或本机回环 HTTP。缺少凭据返回 `model_catalog_key_required`，

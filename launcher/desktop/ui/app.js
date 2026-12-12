@@ -4,6 +4,7 @@ const $ = (selector) => document.querySelector(selector);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 const names = {overview:'总览',qq:'QQ 接入',messages:'消息记录',personas:'人设',plugins:'插件',models:'模型服务',diagnostics:'诊断与日志',backup:'备份与设置'};
 const actionNames = {status:'读取状态',install:'安装本机运行环境',start:'启动服务',stop:'停止服务',doctor:'运行环境检查',diagnostics:'导出诊断报告',backup:'创建备份',restore:'恢复备份','trust-ca':'信任本机证书','plugin-import':'安装插件','plugin-enable':'启动插件','plugin-disable':'停止插件','plugin-uninstall':'卸载插件','plugin-config':'保存插件配置','model-config':'保存模型配置','qq-detect':'检测 QQ 组件','qq-install':'下载并准备 QQ 组件','qq-start':'启动 QQ 登录','qq-stop':'停止 QQ 组件','qq-logout':'退出 QQ 并重新准备扫码','message-list':'读取消息记录','persona-list':'读取人设','persona-import':'导入人设','persona-save':'保存草稿','persona-select':'应用人设','qq-connect':'连接 QQ 账号','qq-save-adapter':'保存适配器配置','qq-start-adapter':'连接账号适配器','qq-stop-adapter':'断开账号适配器','qq-status':'检查 QQ 状态','qq-login-view':'读取登录二维码','admin-password':'读取初始管理员密码','plugin-list':'读取插件状态'};
+actionNames['model-switch']='切换回复模型';
 const builtinMeta = {'local-reply':{name:'固定回复',icon:'↩',description:'验证消息收发闭环，收到文本后发送确认回复。'},'ai-reply':{name:'AI 回复',icon:'✦',description:'通过模型网关回复消息，模型服务和密钥可稍后配置。'},reminder:{name:'定时提醒',icon:'◷',description:'通过任务调度服务创建提醒，并在到期时发送消息。'}};
 const emptyMessageState = () => ({items:[],nextCursor:'',loaded:false,loading:false,error:null,older:false,filters:{direction:'all',status:'',conversation_id:''},updatedAt:null});
 const model = {page:'overview',info:null,status:null,qq:null,plugins:null,busy:false,busyAt:0,doctor:null,latestPath:null,messageAccount:null,messages:emptyMessageState()};
@@ -222,7 +223,79 @@ function updateQQAccount() {
 }
 function renderQQ() {
   const content=renderQQComponent();
-  return content.replace('<div class="two-column">',`<section class="card"><div class="card-title"><h2>QQ 账号</h2></div><div id="qq-accounts-list">${renderQQAccounts()}</div></section><section class="card" id="qq-account-status" aria-live="polite">${renderQQAccount()}</section><div class="two-column">`);
+  return content.replace('<div class="two-column">',`<section class="card"><div class="card-title"><h2>QQ 账号</h2>
+    <button class="button compact" id="qq-switch-model" ${model.busy?'disabled':''}>切换回复模型</button>
+    </div><div id="qq-accounts-list">${renderQQAccounts()}</div></section><section class="card" id="qq-account-status" aria-live="polite">${renderQQAccount()}</section><div class="two-column">`);
+}
+
+async function showQQModelChoice() {
+  showModal('切换回复模型',`
+    <p class="dialog-note">本机 QQ 账号共用此模型。</p>
+    <p id="qq-model-status" aria-live="polite">正在读取已保存的配置…</p>
+    <form id="qq-model-form" hidden>
+      <label class="field" id="qq-model-select-field" hidden>可用模型<select id="qq-model-select"></select></label>
+      <label class="field">模型 ID<input id="qq-model-id" required maxlength="128" autocomplete="off"></label>
+      <button class="button primary" type="submit" disabled>应用模型</button>
+    </form>
+    <button class="button" id="qq-open-model-services">前往模型服务</button>`);
+  const dialog=$('#modal');
+  const form=$('#qq-model-form');
+  const status=$('#qq-model-status');
+  const input=$('#qq-model-id');
+  const select=$('#qq-model-select');
+  const submit=form.querySelector('button[type=submit]');
+  const stillOpen=()=>dialog.open&&form.isConnected;
+  $('#qq-open-model-services').onclick=()=>{
+    hideModal();
+    navigate('models');
+  };
+  let configuration;
+  try {
+    const saved=await invokeNative('product_action',{action:'model-status',payload:{}});
+    if(!saved.ok)throw new Error(saved.code);
+    configuration=saved.data.configuration;
+  } catch {
+    if(stillOpen())status.textContent='读取模型配置失败，请稍后再试。';
+    return;
+  }
+  if(!stillOpen())return;
+  if(!configuration?.secret_configured){
+    status.textContent='请先在模型服务保存模型和 API Key。';
+    return;
+  }
+  input.value=configuration.model;
+  form.hidden=false;
+  status.textContent=`当前模型 ${configuration.model}。正在读取可用模型…`;
+  const updateSubmit=()=>{submit.disabled=!input.value.trim()||input.value.trim()===configuration.model||Boolean(model.busy);};
+  input.oninput=()=>{
+    select.value=input.value.trim();
+    updateSubmit();
+  };
+  select.onchange=()=>{
+    input.value=select.value;
+    updateSubmit();
+  };
+  form.onsubmit=async(event)=>{
+    event.preventDefault();
+    if(submit.disabled||model.busy)return;
+    submit.disabled=true;
+    const result=await act('model-switch',{model:input.value.trim(),expected_version:configuration.version});
+    if(!stillOpen())return;
+    if(result?.ok)hideModal();
+    else updateSubmit();
+  };
+  try {
+    const result=await invokeNative('product_action',{action:'model-catalog',payload:{base_url:configuration.endpoint}});
+    if(!stillOpen())return;
+    const ids=result.ok?result.data.model_ids:[];
+    if(!ids.length)throw new Error('model_catalog_unavailable');
+    select.replaceChildren(...[...new Set([configuration.model,...ids])].map((id)=>new Option(id,id)));
+    select.value=input.value.trim();
+    $('#qq-model-select-field').hidden=false;
+    status.textContent=`当前模型 ${configuration.model}`;
+  } catch {
+    if(stillOpen())status.textContent=`当前模型 ${configuration.model}。可用模型加载失败，可以填写模型 ID。`;
+  }
 }
 function renderQQAccounts() {
   const accounts=qqAccounts();
@@ -844,6 +917,7 @@ async function pickFile(kind){
 document.addEventListener('click',async(event)=>{
   const target=event.target.closest('button');if(!target)return;
   if(target.hasAttribute('data-close-modal')){hideModal();return;}
+  if(target.id==='qq-switch-model'){if(!model.busy)await showQQModelChoice();return;}
   if(target.dataset.historyAccount){
     model.messageAccount=target.dataset.historyAccount;
     model.messages=emptyMessageState();

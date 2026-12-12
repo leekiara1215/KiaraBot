@@ -75,7 +75,7 @@ def private_message(message_id, text):
     return event
 
 
-def check_context(p,fake,message_id,model_options):
+def check_context(p,fake,message_id):
     account=chain.FAKE_SELF_ID
     scope={'account_id':account}
     state=p.dispatch('persona-list',scope)
@@ -100,19 +100,28 @@ def check_context(p,fake,message_id,model_options):
         time.sleep(.1)
     else:
         raise AssertionError('reply_not_observed:memory')
-    p.model_config(dict(model_options,model='fixture-model-second'))
+    model_id=p.registry()['model_id']
+    before=p.read_model_configuration(model_id)
+    p.model_switch({'model':'fixture-model-second','expected_version':before['config']['version']})
+    after=p.read_model_configuration(model_id)
+    assert after['secret_version']==before['secret_version']
+    assert after['config']['max_concurrency']==before['config']['max_concurrency']
     assert len(seen)==1
-    p.stop({})
-    p.start({})
-    assert p.reply_mode_status()['ready'] and p.qq_connection(p.registry()['qq_accounts'][account])['connected']
     assert fake.send_event(private_message(message_id+1,'我叫什么名字？'))>0
     wait_count(fake,2)
     assert len(seen)==2 and seen[1]['model']=='fixture-model-second'
-    messages=seen[1]['messages']
+    assert any('称呼：小林' in item['content'] for item in seen[1]['messages'])
+    p.stop({})
+    p.start({})
+    assert p.reply_mode_status()['ready'] and p.qq_connection(p.registry()['qq_accounts'][account])['connected']
+    assert fake.send_event(private_message(message_id+2,'我叫什么名字？'))>0
+    wait_count(fake,3)
+    assert len(seen)==3 and seen[2]['model']=='fixture-model-second'
+    messages=seen[2]['messages']
     assert 'PERSONA_E2E' in messages[0]['content']
     assert any('称呼：小林' in item['content'] for item in messages)
     assert len(messages)<=7
-    return ['persona_applied_to_provider','memory_written_without_model_call',
+    return ['persona_applied_to_provider','memory_written_without_model_call','hot_model_switch_keeps_memory',
             'second_model_and_restart_keep_persona_and_memory','bounded_provider_context']
 
 
@@ -159,7 +168,7 @@ try:
     mid=int(time.time())
     if arguments.account_context:
         stage('account-context')
-        report['checks'].extend(check_context(p,fake,mid,model_options))
+        report['checks'].extend(check_context(p,fake,mid))
     else:
         try:
             stage('ai-message')

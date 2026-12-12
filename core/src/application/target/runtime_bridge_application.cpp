@@ -721,6 +721,54 @@ public:
     return authorization_gate(kind, current.fence.instance, current.credential_version, now);
   }
 
+  Status adapter_heartbeat(const BridgeFence& fence) override {
+    try {
+      auto begun = transactions_.begin();
+      if (const auto* failure = std::get_if<Failure>(&begun)) {
+        return *failure;
+      }
+      auto work = std::move(std::get<std::unique_ptr<RuntimeUnitOfWork>>(begun));
+      if (!work) {
+        return internal_failure();
+      }
+      auto sampled = work->current_time();
+      if (const auto* failure = std::get_if<Failure>(&sampled)) {
+        return *failure;
+      }
+      const auto now = std::get<TimePoint>(sampled);
+      auto found = work->adapters().by_instance(fence.instance);
+      if (const auto* failure = std::get_if<Failure>(&found)) {
+        return *failure;
+      }
+      const auto& current = std::get<std::optional<AdapterRecord>>(found);
+      if (!current) {
+        return unauthenticated();
+      }
+      const AdapterFenceClaim claim{fence.instance, fence.runtime_epoch,
+                                    fence.connection_generation};
+      const auto validated = validate_heartbeat(*current, claim, now);
+      if (const auto* failure = std::get_if<Failure>(&validated)) {
+        return *failure;
+      }
+      auto updated = accept_heartbeat(*current, now);
+      if (const auto* failure = std::get_if<Failure>(&updated)) {
+        return *failure;
+      }
+      const auto saved = work->adapters().save(std::get<AdapterRecord>(updated), current->version);
+      if (const auto* failure = std::get_if<Failure>(&saved)) {
+        return *failure;
+      }
+      if (work->commit() != CommitResult::Committed) {
+        return unavailable();
+      }
+      return std::monostate{};
+    } catch (const std::bad_alloc&) {
+      return unavailable();
+    } catch (...) {
+      return internal_failure();
+    }
+  }
+
   Status disconnect(BridgePeerKind kind, const InstanceId& instance,
                     ConnectionGeneration connection_generation) override {
     bool adapter_current = false;
