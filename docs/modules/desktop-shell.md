@@ -128,3 +128,18 @@ Rust 11 项测试、fmt、严格 clippy 和 release 构建通过；本文相对�
 侧栏「人设」按已完成接入的 QQ 展示人设文件及使用状态。选择本机 JSON 文件后以草稿
 形式导入，可编辑角色名、角色设定、说话风格、场景和示例对话，并预览文本。
 「保存草稿」持久化修改，「应用到此账号」发布当前草稿。发布后下一条 AI 回复使用新快照。
+
+### 模型服务
+
+「模型服务」默认打开 OpenAI 预设。OpenAI、DeepSeek、Google Gemini 和阿里云百炼（北京）
+预设提供服务商的兼容接口地址、常用模型以及手动输入模型 ID 的选项。选择预设和模型后，
+填写对应服务商的 API Key 即可保存。「通用配置」可手填显示名称、HTTP(S) 接口地址、
+模型 ID 和 API Key，适用于其他 OpenAI Chat Completions 兼容服务、代理和自定义接入地址。
+
+预设与通用配置均通过 `model-config` 保存当前桌面实例的模型配置。切换服务商或提交表单时
+清空密钥。保存失败显示现有错误码，保留当前配置字段以便修正。保存成功后由产品后端按现有流程
+启用 AI 回复。实际模型调用和计费由服务商处理，保存时不发起试用请求。
+
+预设参数参见 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、
+[DeepSeek API](https://api-docs.deepseek.com/)、[Gemini OpenAI 兼容接口](https://aistudio.google.com/docs/openai)、
+[百炼 Base URL](https://help.aliyun.com/zh/model-studio/base-url)。

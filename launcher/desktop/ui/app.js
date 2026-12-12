@@ -12,6 +12,24 @@ const personaFields=[
   ['name','角色名',100],['description','角色设定',800],['personality','说话风格',500],
   ['scenario','场景',300],['examples','示例对话',400]
 ];
+const modelPresets = [
+  {
+    id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1',
+    models: ['gpt-6-luna', 'gpt-6.1-terra'],
+  },
+  {
+    id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com',
+    models: ['deepseek-flash', 'deepseek-v4-pro'],
+  },
+  {
+    id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    models: ['gemini-3.8-flash', 'gemini-4-hydrogen'],
+  },
+  {
+    id: 'qwen', label: '阿里云百炼（北京）', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: ['qwen-plus', 'qwen4-max'],
+  },
+];
 const qqAuto={attemptedAccount:null,pending:false,suspended:false,pauseReason:'自动接入已暂停，等待退出完成及新的登录状态。',logoutPending:false,awaitingReset:false,blockedAccount:null,expectedAccount:null,error:null};
 let pendingProduct=Promise.resolve();
 const invokeNative = (command,args={}) => {
@@ -54,6 +72,8 @@ function setBusy(action) {
   $('#busy').hidden=!action;
   $('#busy-title').textContent=actionNames[action]||action||'';
   document.querySelectorAll('[data-action], [data-open], [data-pick], #refresh, #open-panel').forEach((element)=>{element.disabled=Boolean(action);});
+  const modelFormFields = $('#model-form-fields');
+  if (modelFormFields) modelFormFields.disabled = model.busy;
   const connect=$('[data-action="qq-connect"]');
   if(connect)connect.disabled=Boolean(action)||model.qq?.login?.online!==true||!model.qq?.login?.self_id;
 }
@@ -468,8 +488,122 @@ function renderPlugins() {
   return html+'<div class="note">导入同一插件的新版本会保留旧安装记录。实际执行状态以服务端观察为准；“期望运行”不代表插件已成功启动。</div>';
 }
 function renderModels() {
-  return heading('为机器人，接入智能。','模型可随时更换。未配置时使用固定回复，配置后由 AI 回复接管。','MODEL CONNECTIONS')+
-    `<div class="two-column"><section class="card"><div class="card-title"><h2>OpenAI 兼容服务</h2>${badge('自定义 Provider')}</div><form id="model-form"><label class="field">显示名称<input name="name" placeholder="例如：我的聊天模型" required maxlength="100"></label><label class="field">接口地址<input name="base_url" type="url" placeholder="https://api.example.com/v1" required><small>填写模型服务提供商提供的兼容接口地址。</small></label><label class="field">模型标识<input name="model" placeholder="服务提供商的模型 ID" required></label><label class="field">API Key<input name="api_key" type="password" autocomplete="off" placeholder="输入密钥，保存后不回显" required></label><button class="button primary" type="submit">保存模型配置</button></form></section><section class="card"><span class="empty-icon">✦</span><h2>让智能保持可控</h2><p class="subtitle">模型调用统一经过本机模型网关，插件只通过 SDK 使用能力。</p><ul class="checklist"><li>密钥在本机加密保存，不进入日志和诊断报告。</li><li>更换模型不需要修改插件与消息适配器。</li><li>保存配置不会发起付费模型测试。</li><li>保存模型配置后自动启用 AI 回复；从另一个 QQ 发送消息验证。</li></ul><div class="note warn">实际调用费用和可用模型由服务提供商决定。本次真实模型验证由你完成。</div><button class="button" data-open="panel">在业务面板管理模型 ↗</button></section></div>`;
+  const providers = [...modelPresets, { id: 'custom', label: '通用配置' }];
+  return `<header class="page-heading"><div>
+      <h1>模型服务</h1>
+      <p class="subtitle">为机器人的 AI 回复配置模型。</p>
+    </div></header>
+    <form id="model-form" autocomplete="off">
+      <fieldset id="model-form-fields" class="model-fieldset" aria-label="模型配置" ${model.busy ? 'disabled' : ''}>
+        <div class="card">
+          <fieldset class="model-fieldset model-providers">
+            <legend>服务商</legend>
+            <div class="model-provider-options">
+              ${providers.map(({ id, label }, index) => `<label class="model-provider-option">
+                <input type="radio" name="model_provider" value="${esc(id)}" ${index === 0 ? 'checked' : ''}>
+                <span>${esc(label)}</span>
+              </label>`).join('')}
+            </div>
+          </fieldset>
+        </div>
+        <div class="model-config-layout">
+          <section class="card" aria-labelledby="model-config-title">
+            <h2 id="model-config-title">连接配置</h2>
+            <fieldset id="model-preset-fields" class="model-fieldset" aria-label="预设模型">
+              <label class="field">模型
+                <span class="model-choice"><select id="model-preset-choice"></select></span>
+              </label>
+              <label class="field" id="model-manual-label" hidden>模型 ID
+                <input id="model-manual-id" placeholder="服务商提供的模型 ID" spellcheck="false" maxlength="128" required disabled>
+              </label>
+            </fieldset>
+            <fieldset id="model-custom-fields" class="model-fieldset" aria-label="通用配置" hidden disabled>
+              <label class="field">显示名称
+                <input name="name" placeholder="my-chat-model" spellcheck="false" required maxlength="100">
+                <small>以小写字母或数字开头，可使用小写字母、数字、点、下划线和连字符。</small>
+              </label>
+              <label class="field">接口地址
+                <input name="base_url" type="url" placeholder="https://api.example.com/v1" spellcheck="false" required>
+                <small>填写 OpenAI Chat Completions 兼容的基础地址或完整端点。</small>
+              </label>
+              <label class="field">模型 ID
+                <input name="model" placeholder="服务商提供的模型 ID" spellcheck="false" maxlength="128" required>
+              </label>
+            </fieldset>
+            <div class="field">
+              <label for="model-api-key">API Key</label>
+              <input id="model-api-key" name="api_key" type="password" autocomplete="off" required aria-describedby="model-key-hint">
+              <small id="model-key-hint"></small>
+            </div>
+            <button class="button primary" type="submit">保存模型配置</button>
+          </section>
+          <aside class="card model-config-info" aria-label="模型连接说明">
+            <div id="model-preset-endpoint">
+              <h3>接口地址</h3>
+              <p><code id="model-endpoint-value"></code></p>
+            </div>
+            <div>
+              <h3>保存后</h3>
+              <p>密钥在本机加密保存。保存成功后启用 AI 回复，实际调用在机器人回复时发生。</p>
+            </div>
+            <button class="button" type="button" data-open="panel">在业务面板管理模型 ↗</button>
+          </aside>
+        </div>
+      </fieldset>
+    </form>`;
+}
+
+function wireModelForm(form) {
+  const fields = form.elements;
+  const presetFields = $('#model-preset-fields');
+  const customFields = $('#model-custom-fields');
+  const choice = $('#model-preset-choice');
+  const manualId = $('#model-manual-id');
+  let preset;
+
+  function updateModelChoice() {
+    const manual = Boolean(preset) && choice.value === '';
+    $('#model-manual-label').hidden = !manual;
+    manualId.disabled = !manual;
+  }
+
+  function updateProvider() {
+    preset = modelPresets.find(({ id }) => id === fields.model_provider.value);
+    const isPreset = Boolean(preset);
+    presetFields.hidden = presetFields.disabled = !isPreset;
+    customFields.hidden = customFields.disabled = isPreset;
+    choice.replaceChildren(...(preset?.models ?? []).map(id => new Option(id, id)),
+      new Option('手动输入模型 ID', ''));
+    manualId.value = '';
+    updateModelChoice();
+    $('#model-preset-endpoint').hidden = !isPreset;
+    $('#model-endpoint-value').textContent = preset?.baseUrl ?? '';
+    $('#model-key-hint').textContent = isPreset
+      ? `填写 ${preset.label} 提供的 API Key。提交后清空。`
+      : '填写接口地址所属服务提供的 API Key。提交后清空。';
+  }
+
+  updateProvider();
+  choice.addEventListener('change', updateModelChoice);
+  form.addEventListener('change', (event) => {
+    if (event.target.name === 'model_provider') {
+      fields.api_key.value = '';
+      updateProvider();
+    }
+  });
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (model.busy) return;
+    const payload = {
+      name: preset?.id ?? fields.name.value,
+      base_url: preset?.baseUrl ?? fields.base_url.value,
+      model: preset ? choice.value || manualId.value : fields.model.value,
+      api_key: fields.api_key.value,
+    };
+    fields.api_key.value = '';
+    const result = await act('model-config', payload, { quiet: true });
+    if (result?.ok) feedback('模型配置已保存，回复模式切换结果请查看 QQ 接入页。');
+  });
 }
 function renderDiagnostics() {
   const report=model.doctor;
@@ -483,12 +617,14 @@ function renderBackup() {
     `<div class="two-column"><section class="card"><div class="card-title"><h2>备份与恢复</h2>${badge('本机私有备份')}</div><p>备份当前实例的配置与数据。备份可能包含密钥和登录材料，请妥善保存。</p><div class="note warn">备份与恢复期间需要停止服务。恢复会替换当前实例的数据，请先创建一份备份。</div><div class="actions">${button('创建备份','backup','primary')}<button class="button" data-pick="restore">选择备份恢复</button></div><div class="actions wide-actions"><button class="button ghost" data-open="backups">打开备份目录 ↗</button></div>${model.latestPath?`<p class="result-path">最近导出：${esc(model.latestPath)}</p>`:''}<hr class="divider"><h3>数据目录</h3><p class="result-path">${esc(model.info?.data_dir||'正在读取…')}</p><button class="button" data-open="data">在访达中显示 ↗</button></section><section class="card"><div class="card-title"><h2>管理员与访问</h2></div><p>账号为 <strong>administrator</strong>，密码由首次设置确定。业务面板使用本机 HTTPS。</p><div class="actions wide-actions">${button('查看初始密码','admin-password')}${button('信任本机证书','trust-ca')}</div><div class="note">首次打开业务面板前，点击“信任本机证书”。macOS 可能要求你完成系统授权；应用不会关闭证书校验。</div><button class="button" data-open="panel">打开业务面板 ↗</button><hr class="divider"><h3>关于此版本</h3><p class="subtitle">KiaraBot ${esc(model.info?.version||'Beta')}<br>macOS Apple Silicon · 单机内测<br>真实 QQ 收发与模型调用由你验证。</p><p class="subtitle">退出应用会停止它管理的服务。卸载应用默认保留数据；删除私有数据目录会移除账号配置和本机数据。</p></section></div>`;
 }
 function renderPage() {
+  // Status refreshes leave the active model form in place so users can keep editing.
+  if (model.page === 'models' && $('#model-form')) return;
   $('#breadcrumb').textContent=names[model.page];
   document.querySelectorAll('.nav').forEach((item)=>{item.classList.toggle('active',item.dataset.page===model.page);item.setAttribute('aria-current',item.dataset.page===model.page?'page':'false');});
   const renderer={overview:renderOverview,qq:renderQQ,messages:renderMessages,personas:renderPersonas,plugins:renderPlugins,models:renderModels,diagnostics:renderDiagnostics,backup:renderBackup}[model.page];
   $('#content').innerHTML=renderer();
   wireForms();
-  if(model.busy)document.querySelectorAll('#content button[type=submit], [data-action], [data-builtin], [data-plugin-action], [data-open], [data-pick]').forEach((element)=>{element.disabled=true;});
+  if(model.busy)document.querySelectorAll('#content form:not(#model-form) button[type=submit], [data-action], [data-builtin], [data-plugin-action], [data-open], [data-pick]').forEach((element)=>{element.disabled=true;});
 }
 function showModal(title,html) {
   $('#modal').dataset.kind='';
@@ -518,7 +654,8 @@ function wireForms(){
     if(model.status?.qq_accounts)await act('qq-save-adapter',payload);
     else await act('qq-connect',payload);
   });
-  $('#model-form')?.addEventListener('submit',async(event)=>{event.preventDefault();const payload=Object.fromEntries(new FormData(event.target));event.target.elements.api_key.value='';const result=await act('model-config',payload);if(result?.ok)feedback('模型配置已保存，回复模式切换结果请查看 QQ 接入页。');});
+  const modelForm = $('#model-form');
+  if (modelForm) wireModelForm(modelForm);
 }
 async function handleAction(action,payload={}) {
   if(action==='qq-logout'){
