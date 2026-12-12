@@ -1107,6 +1107,7 @@ class ScopeTest(unittest.TestCase):
             'getHostMaintenance', 'beginHostMaintenance', 'resumeHostAdmission',
             'cancelHostOperation',
         ))
+        expected.add(('proto_fields', 'HostCommandReceipt.stop_confirmed'))
         # v1.2 observation feed: real Identity/Runtime/Scheduler process + real PG journal
         # evidence (p04_identity_log_feed_e2e, p05v12_owner_feed_e2e).
         expected.update(('proto_messages', message) for message in (

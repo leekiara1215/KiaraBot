@@ -388,8 +388,8 @@ private:
           }
         }
         const auto persisted =
-            dependencies_.persistence.receipt(receipt.command_id(), fence.connection_generation,
-                                              receipt.persisted(), outcome, marker);
+            dependencies_.persistence.receipt(receipt.command_id(), fence, receipt.persisted(),
+                                              outcome, marker, receipt.stop_confirmed());
         if (const auto* rejected = std::get_if<t::Failure>(&persisted)) {
           return *rejected;
         }

@@ -58,6 +58,9 @@ Runtime 私有 PostgreSQL 库由显式初始化建立，进程只校验 schema�
 
 状态与标识：`LifecycleState = Active/Disabled/Deleting/Deleted/Restoring/Purged`；`OperationState = Accepted/Running/Blocked/Succeeded/Failed/Cancelled/Expired`；`ExecutionOutcome = NotStarted/KnownSucceeded/KnownFailed/Unknown`。Fence 绑定实例、Runtime epoch、执行代次、连接代次，分别用于拒绝旧连接/旧尝试；资源版本是条件更新权威。删除使用 30 天恢复窗、180 天墓碑保留（`kLifecycleRestoreWindow`/`kLifecycleTombstoneRetention`）。
 
+Runtime 仅对当前 Host 连接经认证、匹配已分发 `StopExecution` 且成功持久化的
+`stop_confirmed` 回执记录停止成功。执行观察的历史结果仍保持原值。
+
 ## 5 关键流程/状态机
 
 - **适配器注册与事件接收**：外部 TLS 流用 bootstrap 凭据换取 `Fence`+`ConnectionAuthorization`；同 adapter 新连接替换旧连接代次。`PublishEvent` 校验来源/账号绑定/连接代次/事件类型（单帧受 gRPC 1 MiB 收包上限约束）；同 `(source,event_id)` 同内容为 `DUPLICATE`、异内容 `CONFLICT`；会话顺序按 `(adapter,account,conversation,type)` 水位判断，缺号/乱序标记 degraded 或拒绝；在目标快照事务内写事件、水位、每实例 `delivery_targets` 与审计，提交后才回 `PERSISTED`。

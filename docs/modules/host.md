@@ -99,6 +99,9 @@ kiarabot-plugin-host（core/app/host_main.cpp → host_composition.cpp，run_ser
 
 - 健康：共享探针 `/health/live` 与 `/health/ready`；ready 要求 journal 已打开且 HostBridge 已注册，依赖组件分别投影 business implementation/database schema/runtime 状态；未注册时 live 仍 200、ready 503。
 - 日志：固定键值字段（operation/outcome/error_code 等），不写插件正文、secret、prompt；Host 维护 operation/audit/changes 以本地 journal 为准，可经 `HostManagementService.GetOperation` 与 `ListOperationChanges` 读取。
+- 显式 `StopExecution` 完成并持久化后，回执用 `stop_confirmed` 确认指定代次无
+  受管进程。历史执行结果未知或终止记录已过保留期，仍可确认当前停止状态。历史观察
+  保留原结果，未确认退出或仅持久化命令意图的回执不提供此确认。
 - 运行：Host 每主机一个 `host_id`，可管理多个受管实例；SQLite 文件、credential 目录与部署 packages/profiles 是本地卷，需随 Host/Adapter 一起备份；普通重启保持 maintenance version 与 observation epoch。
 - 凭据：部署 helper `scripts/deploy/target_host_credential.py` 生成/校验 0600 bootstrap 文件（幂等、`--replace` 显式轮换、`prune` 清理、`verify` 校验），受控 bootstrap 交付由 Control 固定 recipient 文件 sink 写入 0600 文件，Host 只读消费；明文丢失不能从摘要恢复，只能显式受权重发。
 - 维护 runbook：Begin 前先确认无未知执行；grace 上限 10000ms；Begin/Resume 的响应是“已持久受理”，最终结果以 GetOperation/operation changes 为准；UNKNOWN/Blocked 不应手工改成成功。

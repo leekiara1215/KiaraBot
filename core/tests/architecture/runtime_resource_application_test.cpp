@@ -2606,6 +2606,45 @@ void lifecycle_host_participant_flow() {
         "rejected host stop was treated as done");
 }
 
+void confirmed_stop_receipt_requires_the_dispatched_host_and_stop_command() {
+  Harness harness;
+  const t::HostFence fence{{kHost}, 7, "host-runtime-epoch"};
+  t::HostCommandOutboxRecord command;
+  command.command_id = "stop-confirmation";
+  command.host_id = kHost;
+  command.connection_generation = fence.connection_generation;
+  command.runtime_epoch = fence.runtime_epoch;
+  command.state = t::HostCommandDeliveryState::Dispatched;
+  command.kind = t::HostCommandKind::StopExecution;
+  harness.store.host_commands[command.command_id] = command;
+  auto wrong_host = fence;
+  wrong_host.host.value = kPeer;
+  check(failure_is(harness.application->host_command_receipt(command.command_id, wrong_host, true,
+                                                             std::nullopt, std::nullopt, true),
+                   t::ErrorCode::Conflict),
+        "another host cannot confirm a dispatched stop");
+  auto wrong_epoch = fence;
+  wrong_epoch.runtime_epoch = "old-epoch";
+  check(failure_is(harness.application->host_command_receipt(command.command_id, wrong_epoch, true,
+                                                             std::nullopt, std::nullopt, true),
+                   t::ErrorCode::Conflict),
+        "old epoch cannot confirm a dispatched stop");
+  auto apply = command;
+  apply.command_id = "apply-not-stop";
+  apply.kind = t::HostCommandKind::ApplyDesiredProcess;
+  harness.store.host_commands[apply.command_id] = apply;
+  check(failure_is(harness.application->host_command_receipt(apply.command_id, fence, true,
+                                                             std::nullopt, std::nullopt, true),
+                   t::ErrorCode::InvalidArgument),
+        "apply receipt cannot confirm a stop");
+  check(std::holds_alternative<std::monostate>(harness.application->host_command_receipt(
+            command.command_id, fence, true, std::nullopt, std::nullopt, true)),
+        "a stop confirmation does not require a historical execution record");
+  check(harness.store.host_commands.at(command.command_id).receipt_outcome ==
+            t::ExecutionOutcome::KnownSucceeded,
+        "a durable stop confirmation converges Runtime stopped state");
+}
+
 void timer_digest_flow() {
   t::AcceptTimerTriggerRequest request;
   request.context = context("kiarabot.v1.RuntimeService/AcceptTimerTrigger", digest(1));
@@ -2803,6 +2842,7 @@ int main() {
   bridge_config_flow();
   adapter_authorization_transaction_flow();
   host_command_failure_atomicity_flow();
+  confirmed_stop_receipt_requires_the_dispatched_host_and_stop_command();
   timer_digest_flow();
   {
     Harness harness;

@@ -87,8 +87,8 @@ private:
   void recover_locked();
   Status publish_locked(const ManagedExecution& execution, std::string_view command_id);
   void flush_pending_locked();
-  void mark_command_locked(HostCommandRecord& command, HostCommandState state,
-                           std::optional<ManagedExecution> execution);
+  Status mark_command_locked(HostCommandRecord& command, HostCommandState state,
+                             std::optional<ManagedExecution> execution);
   HostReceipt receipt_locked(const HostCommandRecord& command) const;
   const HostPackage* package_for(std::string_view sha256) const;
   const LaunchProfile* profile_for(std::string_view name) const;

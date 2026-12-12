@@ -128,6 +128,25 @@ def test_model_catalog_with_draft_key_reads_the_same_origin_without_redirect(tmp
     assert not instance.registry().get('model_id')
 
 
+@pytest.mark.parametrize('already_confirmed', [False, True])
+def test_stopped_instance_reasserts_stop_only_when_receipt_is_missing(tmp_path, monkeypatch,
+                                                             already_confirmed):
+    instance = installed_product(tmp_path, monkeypatch)
+    installed = {'id': 'fixed', 'instance_id': 'instance'}
+    calls = []
+    state = {'desired': 'DESIRED_STOPPED', 'version': '8', 'fence': {'execution_generation': '4'}}
+    def resource_state(_):
+        return dict(state, process_outcome='EXECUTION_KNOWN_SUCCEEDED' if already_confirmed or calls
+                    else 'EXECUTION_UNKNOWN')
+    monkeypatch.setattr(instance, 'instance', lambda _: {'state': state})
+    monkeypatch.setattr(instance, 'resource_state', resource_state)
+    monkeypatch.setattr(instance, 'client', lambda: SimpleNamespace(
+        set_plugin_state=lambda *args, **kwargs: calls.append((args, kwargs))))
+    assert instance.transition(installed, False)['state']['process_outcome'] == 'EXECUTION_KNOWN_SUCCEEDED'
+    assert calls == ([] if already_confirmed else [
+        (('fixed', 'instance', 'DESIRED_STOPPED'), {'expected_version': '8'})])
+
+
 @pytest.mark.parametrize('ai', [False, True])
 def test_reply_mode_stops_previous_before_enabling_default(tmp_path, monkeypatch, ai):
     instance = installed_product(tmp_path, monkeypatch)

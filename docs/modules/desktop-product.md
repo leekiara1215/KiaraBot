@@ -27,6 +27,8 @@ qq-start-adapter、qq-stop-adapter；message-list。
 * stop即使安装未完成也尽力停止可证明属于本实例的组件。正常关闭先提交插件Stopped、
   等待正式Runtime查询所返回持久Host成功停止回执，再停止Host/adapter/QQ和服务。
   本地用户启用意图仍保留，下次start在Host就绪后恢复Running。
+  已处于 Stopped 的实例若仍有历史注册但缺少停止确认，会按当前版本重新提交停止并等待
+  持久回执。切换与回滚仍等待确认，缺少有效回执时保持待处理。
 * plugin-import输入 `{builtin:local-reply|ai-reply|reminder}` 或 `{path:目录或ZIP}`。
   根目录必须plugin.json，拒绝链接、设备、穿越、重复ZIP路径；上限64MiB/4096文件。
   副本存入私有内容寻址目录。内置实例提交有意义默认配置并等待ACK（local前缀、reminder上限、AI模型UUID）；

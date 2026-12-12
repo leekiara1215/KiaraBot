@@ -12,8 +12,20 @@ namespace kiarabot::core::target {
 // P08 Host-local durable facts. The Host owns process reality (L2); Runtime owns desired
 // state/registration/config-application facts and only receives observations over HostBridge.
 enum class HostCommandKind { ApplyDesiredProcess = 1, StopExecution = 2, DrainHost = 3 };
-enum class HostCommandState { Persisted = 0, Executing = 1, Completed = 2, Failed = 3, Unknown = 4 };
-enum class ManagedExecutionState { Starting = 0, Running = 1, Stopping = 2, Exited = 3, Unknown = 4 };
+enum class HostCommandState {
+  Persisted = 0,
+  Executing = 1,
+  Completed = 2,
+  Failed = 3,
+  Unknown = 4
+};
+enum class ManagedExecutionState {
+  Starting = 0,
+  Running = 1,
+  Stopping = 2,
+  Exited = 3,
+  Unknown = 4
+};
 
 // Immutable deployment allowlist entry for one plugin package. `root` is a trusted deployment
 // directory; `sha256` is the deployment-computed package tree digest.
@@ -119,6 +131,7 @@ struct HostReceipt {
   std::string command_id;
   bool persisted = false;
   std::optional<ManagedExecution> execution;
+  bool stop_confirmed = false;
 };
 
 // Host-local retention policy defaults from the frozen design.

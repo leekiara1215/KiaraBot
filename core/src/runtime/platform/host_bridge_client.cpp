@@ -207,6 +207,7 @@ public:
     auto* body = frame.mutable_receipt();
     body->set_command_id(receipt.command_id);
     body->set_persisted(receipt.persisted);
+    body->set_stop_confirmed(receipt.stop_confirmed);
     if (receipt.execution) {
       body->mutable_execution()->CopyFrom(to_wire(*receipt.execution));
     }

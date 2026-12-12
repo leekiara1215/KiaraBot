@@ -871,6 +871,7 @@
       "HostCommandReceipt.persisted": "not_implemented",
       "HostCommandReceipt.execution": "not_implemented",
       "HostCommandReceipt.operation": "not_implemented",
+      "HostCommandReceipt.stop_confirmed": "not_implemented",
       "HostRegisterHostRequest.context": "not_implemented",
       "HostRegisterHostRequest.host": "not_implemented",
       "HostRegisterHostResponse.host": "not_implemented",
@@ -7203,6 +7204,9 @@
       "infrastructure/postgres/tests/observation_feed_test.cpp",
       "core/src/runtime/platform/message_history_rpc.cpp",
       "core/tests/architecture/message_history_rpc_test.cpp"
+    ],
+    "HostCommandReceipt.stop_confirmed": [
+      "proto/kiarabot/v1/host.proto"
     ]
   },
   "vocabulary": {
@@ -8585,7 +8589,8 @@
           "RuntimeListMessageRecordsResponse.items": "implemented",
           "RuntimeListMessageRecordsResponse.next_cursor": "implemented",
           "RuntimeListMessageRecordsResponse.retention_days": "implemented",
-          "MessageRecord.truncated": "implemented"
+          "MessageRecord.truncated": "implemented",
+          "HostCommandReceipt.stop_confirmed": "implemented"
         },
         "bridge_methods": {
           "AdapterBridge.Connect": "implemented",
@@ -18168,6 +18173,12 @@
           "infrastructure/postgres/tests/observation_feed_test.cpp",
           "core/src/runtime/platform/message_history_rpc.cpp",
           "core/tests/architecture/message_history_rpc_test.cpp"
+        ],
+        "proto_fields:HostCommandReceipt.stop_confirmed": [
+          "core/src/runtime/platform/host_bridge_client.cpp",
+          "core/src/runtime/platform/host_bridge_server.cpp",
+          "core/tests/platform/host_service_test.cpp",
+          "core/tests/architecture/runtime_resource_application_test.cpp"
         ]
       }
     }

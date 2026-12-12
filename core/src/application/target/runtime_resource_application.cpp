@@ -143,11 +143,12 @@ public:
                                                    runtime_epoch);
   }
 
-  Status host_command_receipt(const std::string& command_id, std::uint64_t connection_generation,
-                              bool persisted, std::optional<ExecutionOutcome> outcome,
-                              std::optional<std::string> process_marker) override {
-    return host_commands_->host_command_receipt(command_id, connection_generation, persisted,
-                                                outcome, std::move(process_marker));
+  Status host_command_receipt(const std::string& command_id, const HostFence& fence, bool persisted,
+                              std::optional<ExecutionOutcome> outcome,
+                              std::optional<std::string> process_marker,
+                              bool stop_confirmed) override {
+    return host_commands_->host_command_receipt(command_id, fence, persisted, outcome,
+                                                std::move(process_marker), stop_confirmed);
   }
 
   Outcome<bool> host_observation(const HostObservationRecord& observation) override {

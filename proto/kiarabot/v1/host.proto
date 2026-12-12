@@ -61,6 +61,10 @@ message HostCommandReceipt {
   bool persisted = 2;
   ExecutionRecord execution = 3;
   OperationRef operation = 4;
+  // CONTRACT_STATUS: not_implemented - target HostBridge StopExecution confirmation.
+  // The requested generation has no live managed process. This does not determine
+  // the historical execution outcome or require that its record is still retained.
+  bool stop_confirmed = 5;
 }
 
 // CONTRACT_STATUS: not_implemented - P01 target declaration, no producer.

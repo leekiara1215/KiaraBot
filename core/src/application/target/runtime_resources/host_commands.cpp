@@ -72,10 +72,11 @@ public:
         });
   }
 
-  Status host_command_receipt(const std::string& command_id, std::uint64_t connection_generation,
-                              bool persisted, std::optional<ExecutionOutcome> outcome,
-                              std::optional<std::string> process_marker) override {
-    if (command_id.empty() || connection_generation == 0 ||
+  Status host_command_receipt(const std::string& command_id, const HostFence& fence, bool persisted,
+                              std::optional<ExecutionOutcome> outcome,
+                              std::optional<std::string> process_marker,
+                              bool stop_confirmed) override {
+    if (command_id.empty() || fence.connection_generation == 0 || (stop_confirmed && !persisted) ||
         (process_marker && process_marker->size() > 256)) {
       return invalid_runtime_input();
     }
@@ -91,8 +92,16 @@ public:
           }
           // A receipt from an old/replaced connection generation must never finalize a command
           // that a newer Host connection is responsible for.
-          if (record->connection_generation != connection_generation) {
+          if (record->host_id != fence.host.value ||
+              record->connection_generation != fence.connection_generation ||
+              record->runtime_epoch != fence.runtime_epoch) {
             return failure(ErrorCode::Conflict, Recovery::ReadCurrent);
+          }
+          if (stop_confirmed) {
+            if (record->kind != HostCommandKind::StopExecution) {
+              return invalid_runtime_input();
+            }
+            outcome = ExecutionOutcome::KnownSucceeded;
           }
           if (record->state == HostCommandDeliveryState::Receipted) {
             return record->receipt_persisted == persisted && record->receipt_outcome == outcome &&

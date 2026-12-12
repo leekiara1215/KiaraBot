@@ -891,13 +891,13 @@ compose_runtime_service(const platform::ProcessConfig& config) {
                                                     std::string_view runtime_epoch) {
           return application->host_command_dispatched(command_id, generation, runtime_epoch);
         };
-        host_persistence.receipt = [application](const std::string& command_id,
-                                                 std::uint64_t generation, bool persisted,
-                                                 std::optional<target::ExecutionOutcome> outcome,
-                                                 std::optional<std::string> marker) {
-          return application->host_command_receipt(command_id, generation, persisted, outcome,
-                                                   std::move(marker));
-        };
+        host_persistence.receipt =
+            [application](const std::string& command_id, const target::HostFence& fence,
+                          bool persisted, std::optional<target::ExecutionOutcome> outcome,
+                          std::optional<std::string> marker, bool stop_confirmed) {
+              return application->host_command_receipt(command_id, fence, persisted, outcome,
+                                                       std::move(marker), stop_confirmed);
+            };
         host_persistence.observation =
             [application](const target::HostObservationRecord& observation) {
               auto recorded = application->host_observation(observation);

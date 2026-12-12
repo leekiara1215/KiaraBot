@@ -369,12 +369,13 @@ void test_dispatch_receipt_observation_and_replay() {
     last_mark_generation = generation;
     return t::Status{std::monostate{}};
   };
-  persistence.receipt = [&](const std::string& command_id, std::uint64_t, bool persisted,
-                            std::optional<t::ExecutionOutcome>,
-                            std::optional<std::string>) -> t::Status {
+  persistence.receipt = [&](const std::string& command_id, const t::HostFence& fence,
+                            bool persisted, std::optional<t::ExecutionOutcome>,
+                            std::optional<std::string>, bool stop_confirmed) -> t::Status {
     ++receipts;
     last_command = command_id;
-    if (!persisted) {
+    if (!persisted || fence.host.value != "host-a" || fence.connection_generation != 1 ||
+        stop_confirmed) {
       return t::Failure{
           t::ErrorCode::Conflict, t::Acceptance::NotAccepted, t::Recovery::ReadCurrent, {}, {}};
     }

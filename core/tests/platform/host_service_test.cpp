@@ -71,13 +71,14 @@ public:
     return t::PersistedCommand{record, false};
   }
   t::Status update_command(const t::HostCommandRecord& record) override {
-    if (commands.find(record.command_id) == commands.end()) {
+    if (fail_command_update || commands.find(record.command_id) == commands.end()) {
       return t::Failure{t::ErrorCode::Internal, t::Acceptance::NotAccepted, t::Recovery::Diagnose,
                         std::nullopt, std::nullopt};
     }
     commands[record.command_id] = record;
     return std::monostate{};
   }
+  bool fail_command_update = false;
   t::Outcome<std::vector<t::HostCommandRecord>> unfinished_commands() override {
     std::vector<t::HostCommandRecord> result;
     for (const auto& [id, record] : commands) {
@@ -395,6 +396,7 @@ void test_stop_known_and_unknown_outcomes() {
   require(std::get<t::HostReceipt>(stopped).execution->state == t::ManagedExecutionState::Exited);
   require(std::get<t::HostReceipt>(stopped).execution->outcome ==
           t::ExecutionOutcome::KnownSucceeded);
+  require(std::get<t::HostReceipt>(stopped).stop_confirmed);
   // Unconfirmed termination must be UNKNOWN, never FAILED or "stopped".
   Harness second;
   require(std::holds_alternative<std::monostate>(second.service->start()));
@@ -406,6 +408,23 @@ void test_stop_known_and_unknown_outcomes() {
   const auto execution = second.journal.executions.at(std::string(kInstance) + "#1");
   require(execution.state == t::ManagedExecutionState::Unknown);
   require(execution.outcome == t::ExecutionOutcome::Unknown);
+}
+
+void test_explicit_stop_confirms_pruned_execution_without_fabricating_history() {
+  Harness harness;
+  require(std::holds_alternative<std::monostate>(harness.service->start()));
+  const auto absent = harness.service->stop_execution(kInstance, 7, 1000, "command-1", sha("b"));
+  const auto& confirmation = std::get<t::HostReceipt>(absent);
+  require(confirmation.persisted && confirmation.stop_confirmed && !confirmation.execution);
+  const auto replay = harness.service->stop_execution(kInstance, 7, 1000, "command-1", sha("b"));
+  require(std::get<t::HostReceipt>(replay).stop_confirmed);
+  require(harness.supervisor.terminate_calls.empty());
+  harness.journal.fail_command_update = true;
+  const auto failed = harness.service->stop_execution(kInstance, 8, 1000, "command-2", sha("c"));
+  require(std::holds_alternative<t::Failure>(failed));
+  const auto incomplete =
+      harness.service->stop_execution(kInstance, 8, 1000, "command-2", sha("c"));
+  require(!std::get<t::HostReceipt>(incomplete).stop_confirmed);
 }
 
 void test_stop_is_bounded_and_flushes_before_journal_close() {
@@ -590,6 +609,7 @@ void run() {
   test_apply_spawn_and_idempotent_replay();
   test_validation_fails_closed_without_effect();
   test_stop_known_and_unknown_outcomes();
+  test_explicit_stop_confirms_pruned_execution_without_fabricating_history();
   test_same_generation_never_respawns();
   test_drain_stops_all_and_reports_accepted_only();
   test_drain_failure_stays_unknown();

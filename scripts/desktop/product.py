@@ -392,8 +392,15 @@ class Product:
         changed = False
         while True:
             current = self.instance(item)
-            if current['state'].get('desired') == desired:
-                break
+            facts = current['state']
+            if facts.get('desired') == desired:
+                if enabled or not facts.get('fence'):
+                    break
+                observed = self.resource_state(item)
+                if observed.get('desired') == desired and observed.get('process_outcome') == 'EXECUTION_KNOWN_SUCCEEDED':
+                    return {'instance': current, 'state': observed}
+                # The previous Stop may have lost or aged out its receipt. Reassert the
+                # same intent once to ask Host about this generation, never restart it.
             try:
                 prior_fence = current['state'].get('fence') or {}
                 prior_connection = (prior_fence.get('runtime_epoch'), prior_fence.get('connection_generation'))
@@ -411,7 +418,8 @@ class Product:
             current = self.instance(item)
             observed = self.resource_state(item)
             # A current fence alone is historical registration, not process liveness.
-            if not enabled and (not current['state'].get('fence') or
+            if not enabled and observed.get('desired') == desired and (
+                    not current['state'].get('fence') or
                     observed.get('process_outcome') == 'EXECUTION_KNOWN_SUCCEEDED'):
                 return {'instance': current, 'state': observed}
             if enabled and current['state'].get('registered') and (not changed or prior_connection is None or

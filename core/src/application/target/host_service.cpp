@@ -209,7 +209,7 @@ Outcome<std::string> HostService::credential_for(std::string_view instance_id) c
   if (descriptor < 0) {
     return failure(ErrorCode::InvalidArgument, Recovery::CorrectInput);
   }
-  struct stat information {};
+  struct stat information{};
   std::string value;
   const bool valid = ::fstat(descriptor, &information) == 0 && S_ISREG(information.st_mode) &&
                      (information.st_mode & 0777) == 0600 && information.st_uid == ::geteuid() &&
@@ -310,19 +310,21 @@ Outcome<HostService::ResolvedProcess> HostService::resolve_locked(const HostProc
   return ResolvedProcess{std::move(launch), package, profile};
 }
 
-void HostService::mark_command_locked(HostCommandRecord& command, HostCommandState state,
-                                      std::optional<ManagedExecution> execution) {
+Status HostService::mark_command_locked(HostCommandRecord& command, HostCommandState state,
+                                        std::optional<ManagedExecution> execution) {
   command.state = state;
   command.execution = std::move(execution);
   command.updated_at = now_of(dependencies_.clock);
   command.retain_until = state == HostCommandState::Completed || state == HostCommandState::Failed
                              ? terminal_retention(command.updated_at)
                              : unresolved_retention(command.updated_at);
-  (void)dependencies_.journal.update_command(command);
+  return dependencies_.journal.update_command(command);
 }
 
 HostReceipt HostService::receipt_locked(const HostCommandRecord& command) const {
-  return HostReceipt{command.command_id, true, command.execution};
+  return HostReceipt{command.command_id, true, command.execution,
+                     command.kind == HostCommandKind::StopExecution &&
+                         command.state == HostCommandState::Completed};
 }
 
 Status HostService::publish_locked(const ManagedExecution& execution, std::string_view command_id) {
@@ -669,8 +671,12 @@ Outcome<HostReceipt> HostService::stop_execution(std::string_view instance_id,
     return *failed;
   }
   auto updated = stored.record;
-  mark_command_locked(updated, HostCommandState::Completed, std::nullopt);
-  return std::get<HostReceipt>(stopped);
+  const auto saved = mark_command_locked(updated, HostCommandState::Completed,
+                                         std::get<HostReceipt>(stopped).execution);
+  if (const auto* failed = std::get_if<Failure>(&saved)) {
+    return *failed;
+  }
+  return receipt_locked(updated);
 }
 
 Outcome<HostReceipt> HostService::drain_host(std::uint32_t grace_ms, std::string_view command,

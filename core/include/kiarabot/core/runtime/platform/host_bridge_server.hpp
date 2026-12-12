@@ -40,8 +40,9 @@ struct HostBridgePersistence {
       const std::string&, std::uint64_t, std::size_t)>
       pending;
   std::function<target::Status(const std::string&, std::uint64_t, std::string_view)> dispatched;
-  std::function<target::Status(const std::string&, std::uint64_t, bool,
-                               std::optional<target::ExecutionOutcome>, std::optional<std::string>)>
+  std::function<target::Status(const std::string&, const target::HostFence&, bool,
+                               std::optional<target::ExecutionOutcome>, std::optional<std::string>,
+                               bool)>
       receipt;
   std::function<target::Status(const target::HostObservationRecord&)> observation;
 };
