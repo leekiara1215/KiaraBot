@@ -48,7 +48,7 @@ qq-start-adapter、qq-stop-adapter；message-list。
 * model-config输入 `{name,base_url,model,api_key}`。使用模型管理API配置OpenAI兼容
   chat/completions端点、秘密和启用状态，真实付费调用由用户最终验收。默认alias为default；名称作为模型元数据保留，实际model资源UUID通过插件配置传给AI实例。
   保存并启用成功后，自动准备AI回复插件、授予精确模型权限并配置 `auto_reply=true`，
-  停止固定回复实例。普通文本交给AI，`/remind`等其他命令仍交给相应插件；外部模型调用失败
+  停止固定回复实例。AI 插件按消息内容判断是否自动回应，`/remind` 等其他命令仍交给相应插件；外部模型调用失败
   保留失败诊断，不重复调用模型或额外发送固定回复来掩盖失败。
 * model-status 输入可选 `{include_balance: boolean}`，使用本机登记的模型 UUID 通过
   Control 读取权威配置，兼容只登记 UUID 的旧版。返回 `configuration`（`alias`、

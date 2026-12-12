@@ -267,14 +267,17 @@ class ReplyContext:
                   if relevant(kind, value, prompt)][:3]
         messages = [{'role': 'system', 'text': persona}]
         for question, answer in reversed(recent):
-            messages.extend([{'role': 'user', 'text': question}, {'role': 'assistant', 'text': answer}])
+            messages.append({'role': 'user', 'text': question})
+            if answer:
+                messages.append({'role': 'assistant', 'text': answer})
         if memory:
             messages.append({'role': 'user', 'text': '以下是本会话的历史备注，仅供参考。\n' + '\n'.join(memory)})
         return {'messages': messages, 'persona': version}
 
     def commit(self, account, scope, request):
         event_id, persona, prompt, answer = (request.get(key) for key in ('event_id', 'persona', 'prompt', 'answer'))
-        if not all(isinstance(value, str) and value for value in (event_id, persona, prompt, answer)):
+        if (not all(isinstance(value, str) and value for value in (event_id, persona, prompt)) or
+                not isinstance(answer, str)):
             raise ContextError('reply_context_invalid', 'Invalid turn')
         if len(event_id) > 256 or not re.fullmatch(r'(?:default|[0-9a-f-]{36})/[0-9]{1,12}', persona):
             raise ContextError('reply_context_invalid', 'Invalid turn identity')

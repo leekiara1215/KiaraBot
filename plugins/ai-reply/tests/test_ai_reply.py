@@ -1,12 +1,13 @@
 """Use real protocol messages with only the Plugin SDK context substituted."""
 import asyncio
+import hashlib
 from types import SimpleNamespace
 
 import pytest
 from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common, events_pb2 as events, plugins_pb2 as plugins
 from kiarabot_sdk import PluginError, reply_pacing
 
-from ai_reply import create_plugin
+from ai_reply import NO_REPLY, create_plugin, reply_parts
 
 
 class Context:
@@ -59,7 +60,11 @@ def test_configured_model_alias_and_duplicate_event_reuse_saved_answer():
     message = event()
     asyncio.run(plugin.on_event(message, context))
     asyncio.run(plugin.on_event(message, context))
-    assert context.calls == [('my-model', [{'role': 'user', 'text': 'question'}], 30)]
+    assert len(context.calls) == 1
+    model, messages, timeout = context.calls[0]
+    assert (model, timeout) == ('my-model', 30)
+    assert messages[0]['role'] == 'system' and NO_REPLY not in messages[0]['text']
+    assert messages[-1] == {'role': 'user', 'text': 'question'}
     assert len(context.actions) == 2
     assert context.actions[0].send_message.message.plain_text == 'local answer'
     assert context.actions[0].idempotency_key == context.actions[1].idempotency_key
@@ -76,10 +81,14 @@ def test_unknown_provider_outcome_does_not_repeat_model_call():
     assert list(context.storage.values()) == [b'']
 
 
-def test_long_reply_waits_between_parts_and_only_draws_random_delay_for_first(monkeypatch):
+@pytest.mark.parametrize(('text', 'expected_parts', 'first_delay'), [
+    ('你好' * 500 + '再见', ('你好' * 500, '再见'), 36.0),
+    ('我在。\n\n你想先聊什么？', ('我在。', '你想先聊什么？'), 31.0),
+])
+def test_reply_sends_separate_actions_with_one_random_delay(monkeypatch, text, expected_parts,
+                                                            first_delay):
     plugin, context = create_plugin(), Context()
     message = event()
-    text = '你好' * 500 + '再见'
     order = []
     random_draws = []
 
@@ -111,7 +120,7 @@ def test_long_reply_waits_between_parts_and_only_draws_random_delay_for_first(mo
     asyncio.run(plugin.on_event(message, context))
     asyncio.run(plugin.on_event(message, context))
     assert random_draws == [(0.0, 30.0)]
-    assert order == [36.0, text[:1000], 1.0, '再见']
+    assert order == [first_delay, expected_parts[0], 1.0, expected_parts[1]]
     assert len({action.idempotency_key for action in context.actions}) == 2
 
 
@@ -142,6 +151,58 @@ def settings(plugin, **values):
     asyncio.run(plugin.on_config(config, None))
 
 
+def test_paragraphs_keep_single_line_breaks_and_code_fence_together():
+    code = '```python\na = 1\n\nb = 2\n```'
+    assert reply_parts('试试这样\n第一步\n\n' + code + '\n\n最后运行。\n\n看看结果。') == (
+        '试试这样\n第一步', code, '最后运行。\n\n看看结果。')
+
+
+def test_old_reply_is_replayed_with_its_original_boundaries():
+    plugin, context = create_plugin(), Context()
+    message = event()
+    key = 'ai-' + hashlib.sha256(message.event_id.encode()).hexdigest()
+    context.storage[key] = '之前第一段。\n\n之前第二段。'.encode()
+    asyncio.run(plugin.on_event(message, context))
+    assert context.calls == []
+    assert [item.send_message.message.plain_text for item in context.actions] == [
+        '之前第一段。\n\n之前第二段。']
+
+
+@pytest.mark.parametrize('text', ['是的', '好的。', '嗯嗯～', '哈哈哈', '👍', '…'])
+def test_trivial_acknowledgements_skip_model_and_sending(text):
+    plugin, context = create_plugin(), Context()
+    settings(plugin, auto_reply=True)
+    asyncio.run(plugin.on_event(event(text), context))
+    assert context.calls == []
+    assert context.storage == {}
+    assert context.actions == []
+
+
+def test_model_can_decline_reply_and_remember_incoming_text(monkeypatch):
+    plugin, context = create_plugin(), Context()
+    settings(plugin, auto_reply=True, desktop_context='/tmp/kiarabot-context-1/123456789012345678901234.sock')
+    message = event('这个话题就先到这。')
+    exchanges = []
+
+    async def exchange(endpoint, event, operation, **payload):
+        exchanges.append((operation, payload))
+        return {'persona': 'default/1', 'messages': [{'role': 'system', 'text': '人设'}]}
+
+    async def model_chat(model, messages, timeout):
+        context.calls.append(messages)
+        assert messages[0]['text'].startswith('人设')
+        assert NO_REPLY in messages[0]['text']
+        return SimpleNamespace(text=f' {NO_REPLY}\n')
+
+    monkeypatch.setattr('ai_reply.desktop_context.exchange', exchange)
+    monkeypatch.setattr(context, 'model_chat', model_chat)
+    asyncio.run(plugin.on_event(message, context))
+    asyncio.run(plugin.on_event(message, context))
+    assert len(context.calls) == 1
+    assert context.actions == []
+    assert [payload['answer'] for operation, payload in exchanges if operation == 'commit'] == ['', '']
+
+
 @pytest.mark.parametrize('conversation_type', [common.ConversationRef.PRIVATE,
                                               common.ConversationRef.GROUP])
 def test_auto_reply_plain_text_and_replay_reuses_saved_answer(conversation_type):
@@ -151,7 +212,12 @@ def test_auto_reply_plain_text_and_replay_reuses_saved_answer(conversation_type)
     message.message_received.conversation.type = conversation_type
     asyncio.run(plugin.on_event(message, context))
     asyncio.run(plugin.on_event(message, context))
-    assert context.calls == [('configured-model', [{'role': 'user', 'text': 'ordinary question'}], 30)]
+    assert len(context.calls) == 1
+    model, messages, timeout = context.calls[0]
+    assert (model, timeout) == ('configured-model', 30)
+    assert NO_REPLY in messages[0]['text']
+    assert ('这是群聊' in messages[0]['text']) == (conversation_type == common.ConversationRef.GROUP)
+    assert messages[-1] == {'role': 'user', 'text': 'ordinary question'}
     assert len(context.actions) == 2
     assert context.actions[0].idempotency_key == context.actions[1].idempotency_key
     assert context.actions[0].send_message.conversation == message.message_received.conversation
@@ -172,8 +238,10 @@ def test_auto_reply_leaves_empty_text_and_other_commands_untouched(text):
 def test_explicit_ai_command_works_in_both_modes(auto_reply):
     plugin, context = create_plugin(), Context()
     settings(plugin, auto_reply=auto_reply)
-    asyncio.run(plugin.on_event(event('/ai explicit question'), context))
-    assert context.calls == [('default', [{'role': 'user', 'text': 'explicit question'}], 30)]
+    asyncio.run(plugin.on_event(event('/ai 是的'), context))
+    assert len(context.calls) == 1
+    assert NO_REPLY not in context.calls[0][1][0]['text']
+    assert context.calls[0][1][-1] == {'role': 'user', 'text': '是的'}
     assert len(context.actions) == 1
 
 
@@ -234,7 +302,9 @@ def test_disabling_auto_reply_restores_command_only_behavior():
     asyncio.run(plugin.on_event(event('ordinary question'), context))
     assert context.calls == []
     asyncio.run(plugin.on_event(event('/ai question'), context))
-    assert context.calls == [('working-model', [{'role': 'user', 'text': 'question'}], 30)]
+    assert len(context.calls) == 1
+    assert context.calls[0][0] == 'working-model'
+    assert context.calls[0][1][-1] == {'role': 'user', 'text': 'question'}
 
 
 def test_auto_reply_uncertain_provider_outcome_never_retries():

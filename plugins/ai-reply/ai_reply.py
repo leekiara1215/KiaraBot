@@ -1,6 +1,7 @@
 """SDK-only example. An uncertain model call needs manual recovery, never replay."""
 import hashlib
 import json
+import re
 from asyncio import sleep
 from datetime import datetime, timedelta, timezone
 
@@ -10,9 +11,21 @@ from kiarabot_sdk import desktop_context, reply_pacing
 
 REPLY_PART_LENGTH = 1000
 MAX_REPLY_PARTS = 3
+REPLY_PLAN_PREFIX = b'\0parts:'
+NO_REPLY = '[[KIARABOT_NO_REPLY]]'
+ACKNOWLEDGEMENTS = frozenset({
+    '嗯', '嗯嗯', '哦', '噢', '哦哦', '好', '好的', '好哒', '是的', '对', '对的',
+    '收到', '知道了', '明白了', '了解', '哈哈', '哈哈哈', '呵呵', 'ok', 'okay', 'lol',
+})
+CODE_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+REPLY_FORMAT = ('用简短自然的聊天语气回答。通常一条就够了；有多个独立要点时，'
+                '用空行分隔成最多三条可独立发送的消息。直接输出消息正文。')
+AUTO_REPLY_RULE = ('只在回应能推动对话时回复，例如对方在提问、提出请求、表达需要回应的感受，'
+                   '或明确希望你接话。简短附和、表情及已经结束的话题可以保持安静。'
+                   f'如果不需要回复，只输出 {NO_REPLY}。')
 
 
-def reply_parts(answer):
+def long_reply_parts(answer):
     for remaining_parts in range(MAX_REPLY_PARTS, 1, -1):
         length = max(REPLY_PART_LENGTH, (len(answer) + remaining_parts - 1) // remaining_parts)
         if len(answer) <= length:
@@ -27,6 +40,42 @@ def reply_parts(answer):
         answer = answer[length:]
     if answer:
         yield answer
+
+
+def reply_parts(answer):
+    answer = answer.strip()
+    parts = []
+    lines = []
+    fence = ''
+    saw_code_fence = False
+    for line in answer.splitlines(keepends=True):
+        marker = CODE_FENCE.match(line.rstrip('\r\n'))
+        if marker:
+            token, suffix = marker.groups()
+            if not fence:
+                fence = token
+                saw_code_fence = True
+            elif token.startswith(fence) and not suffix.strip():
+                fence = ''
+        if not fence and not line.strip() and len(parts) < MAX_REPLY_PARTS - 1:
+            if lines:
+                parts.append(''.join(lines).strip())
+                lines = []
+        else:
+            lines.append(line)
+    if parts or saw_code_fence:
+        return (*parts, ''.join(lines).strip())
+    return tuple(long_reply_parts(answer))
+
+
+def read_reply_plan(saved):
+    if saved.startswith(REPLY_PLAN_PREFIX):
+        persona, parts = json.loads(saved[len(REPLY_PLAN_PREFIX):])
+        return persona, parts, '\n\n'.join(parts)
+    # Retrying an older event must keep the text and boundaries of existing Action keys.
+    persona, answer = (json.loads(saved[5:]) if saved.startswith(b'\0ctx:')
+                       else (None, saved.decode()))
+    return persona, tuple(long_reply_parts(answer)), answer
 
 
 async def existing_part(context, key):
@@ -98,7 +147,8 @@ class AiReply(Plugin):
         if not text:
             return
         command = text.split(maxsplit=1)
-        if command[0] == '/ai':
+        explicit = command[0] == '/ai'
+        if explicit:
             if len(command) != 2:
                 return
             prompt = command[1]
@@ -106,6 +156,9 @@ class AiReply(Plugin):
             # Leave other plugins' slash commands alone, including reminder management.
             return
         else:
+            acknowledgement = text.strip('。.!！,，…~～ \t\n').casefold()
+            if acknowledgement in ACKNOWLEDGEMENTS or not any(char.isalnum() for char in text):
+                return
             prompt = text
         key = 'ai-' + hashlib.sha256(event.event_id.encode()).hexdigest()
         endpoint = self.context_endpoint
@@ -116,22 +169,32 @@ class AiReply(Plugin):
                 raise
             prepared = (await desktop_context.exchange(endpoint, event, 'prepare', prompt=prompt)
                         if endpoint else None)
+            instructions = REPLY_FORMAT
+            if not explicit:
+                instructions += '\n' + AUTO_REPLY_RULE
+                if message.conversation.type == common.ConversationRef.GROUP:
+                    instructions += '\n这是群聊，请让其他成员之间的对话自然进行。'
+            # Keep one system message so the persona and routing instructions work across providers.
             messages = prepared['messages'] if prepared else []
+            if messages:
+                system = {'role': 'system', 'text': messages[0]['text'] + '\n\n' + instructions}
+                messages = [system, *messages[1:]]
+            else:
+                messages = [{'role': 'system', 'text': instructions}]
             messages.append({'role': 'user', 'text': prompt})
             await context.storage_set(key, b'', key + '-start')
             response = await context.model_chat(self.model, messages, timeout=30)
-            if not response.text:
+            answer = response.text.strip()
+            if not answer:
                 return
-            saved = response.text.encode()
-            if prepared:
-                saved = b'\0ctx:' + json.dumps([prepared['persona'], response.text],
-                                               ensure_ascii=False).encode()
+            parts = () if not explicit and answer == NO_REPLY else reply_parts(answer)
+            persona = prepared['persona'] if prepared else None
+            saved = REPLY_PLAN_PREFIX + json.dumps([persona, parts], ensure_ascii=False).encode()
             await context.storage_set(key, saved, key + '-answer')
         if not saved:
             return  # Prior request is ambiguous; do not bill the model twice.
-        persona, answer = (json.loads(saved[5:]) if saved.startswith(b'\0ctx:') else (None, saved.decode()))
+        persona, parts, answer = read_reply_plan(saved)
         deadline = event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5)
-        parts = tuple(reply_parts(answer))
         for index, part in enumerate(parts):
             identifier = key if index == 0 else f'{key}-{index + 1}'
             action_key = identifier + '-reply'

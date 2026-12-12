@@ -76,6 +76,18 @@ def test_memory_survives_restart_and_persona_switch_and_is_scoped(account, tmp_p
     assert '称呼：小林' in messages[1]['text']
 
 
+def test_silent_incoming_message_is_replayed_only_as_user_context(account, tmp_path):
+    worker = module.ReplyContext(SimpleNamespace(data_dir=tmp_path))
+    prepared = worker.handle(request(account))
+    silent = request(account, operation='commit', event_id='silent', persona=prepared['persona'],
+                     prompt='我先说到这里。', answer='')
+    worker.handle(silent)
+    worker.handle(silent)
+    messages = worker.handle(request(account))['messages']
+    assert messages[1:] == [{'role': 'user', 'text': '我先说到这里。'}]
+    assert len(worker.handle(request(account, conversation='54321'))['messages']) == 1
+
+
 def test_private_socket_returns_scoped_context(account, tmp_path):
     layout = SimpleNamespace(data_dir=tmp_path)
     async def receive():

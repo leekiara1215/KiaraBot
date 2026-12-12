@@ -17,7 +17,9 @@ parser.add_argument('--data-dir',type=Path,required=True)
 parser.add_argument('--port-base',type=int,default=57100)
 parser.add_argument('--report',type=Path,required=True)
 parser.add_argument('--resource-root',type=Path)
-parser.add_argument('--account-context',action='store_true')
+mode=parser.add_mutually_exclusive_group()
+mode.add_argument('--account-context',action='store_true')
+mode.add_argument('--reply-routing',action='store_true')
 arguments=parser.parse_args()
 resource_root=(arguments.resource_root or Path(__file__).resolve().parents[3]).resolve()
 directory=resource_root/'scripts/desktop'
@@ -38,6 +40,11 @@ marker=DATA/'feature-test.json'
 if DATA.exists() and any(DATA.iterdir()) and not marker.is_file():
     parser.error('refusing an existing instance that was not created by this harness')
 seen=[]
+SILENCE_PROMPT = '这个话题就先说到这。'
+MULTIPART_PROMPT = '请分别发三条简短消息。'
+EXPECTED_PARTS = ['先发一句。', '接着发第二句。', '最后发第三句。']
+
+
 class Provider(BaseHTTPRequestHandler):
     def log_message(self,*args): pass
     def do_POST(self):
@@ -46,7 +53,12 @@ class Provider(BaseHTTPRequestHandler):
         assert self.headers['Authorization']=='Bearer local-fixture-key'
         assert body['model'] in ('fixture-model','fixture-model-second')
         seen.append(body)
-        answer={'id':'local-'+str(len(seen)),'choices':[{'message':{'role':'assistant','content':'AI_LOCAL_SUCCESS'},'finish_reason':'stop'}],'usage':{'prompt_tokens':5,'completion_tokens':3}}
+        prompt = body['messages'][-1]['content']
+        content = {
+            SILENCE_PROMPT: '[[KIARABOT_NO_REPLY]]',
+            MULTIPART_PROMPT: '\n\n'.join(EXPECTED_PARTS),
+        }.get(prompt, 'AI_LOCAL_SUCCESS')
+        answer={'id':'local-'+str(len(seen)),'choices':[{'message':{'role':'assistant','content':content},'finish_reason':'stop'}],'usage':{'prompt_tokens':5,'completion_tokens':3}}
         encoded=json.dumps(answer).encode()
         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(encoded)));self.end_headers();self.wfile.write(encoded)
 
@@ -73,6 +85,23 @@ def private_message(message_id, text):
     event.update(message_type='private',sub_type='friend')
     event.pop('group_id')
     return event
+
+
+def check_reply_routing(fake, message_id):
+    for offset, prompt in enumerate(['是的', SILENCE_PROMPT, MULTIPART_PROMPT]):
+        assert fake.send_event(private_message(message_id + offset, prompt)) > 0
+    wait_count(fake, 3, 55)
+    calls = fake.action_calls()
+    assert [body['messages'][-1]['content'] for body in seen] == [SILENCE_PROMPT, MULTIPART_PROMPT]
+    messages = seen[1]['messages']
+    assert [entry for entry in messages if entry['content'] == SILENCE_PROMPT] == [
+        {'role': 'user', 'content': SILENCE_PROMPT}]
+    assert len(calls) == 3
+    for call, expected in zip(calls, EXPECTED_PARTS):
+        text = json.dumps(call['params']['message'], ensure_ascii=False)
+        assert [part for part in EXPECTED_PARTS if part in text] == [expected]
+    return ['trivial_acknowledgement_skips_model', 'model_can_decline_reply',
+            'silence_preserves_incoming_context', 'short_paragraphs_reach_onebot_as_three_sends']
 
 
 def check_context(p,fake,message_id):
@@ -169,6 +198,9 @@ try:
     if arguments.account_context:
         stage('account-context')
         report['checks'].extend(check_context(p,fake,mid))
+    elif arguments.reply_routing:
+        stage('reply-routing')
+        report['checks'].extend(check_reply_routing(fake,mid))
     else:
         try:
             stage('ai-message')
