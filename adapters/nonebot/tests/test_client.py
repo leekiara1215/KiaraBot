@@ -145,8 +145,16 @@ async def test_retryable_rejection_keeps_pending_and_honours_reconnect(tmp_path,
             await finish(store, task, stop)
 
 
-async def test_refresh_rotates_authorization_material(tmp_path, server_tls):
+def update_authorization_version(connection, increment):
+    connection.authorization_version += increment
+    return 'ok'
+
+
+@pytest.mark.parametrize('version_increment', [0, 1])
+async def test_refresh_rotates_authorization_material(tmp_path, server_tls, version_increment):
     async with make_runtime(server_tls, authorization_lifetime=1.2, heartbeat_interval=5) as runtime:
+        runtime.refresh_policy = lambda connection, request: update_authorization_version(
+            connection, version_increment)
         entry, config = deploy(tmp_path, runtime)
         event = event_for(config)
         client, store, task, stop, _ = start(tmp_path, config, [event])
@@ -165,10 +173,31 @@ async def test_refresh_rotates_authorization_material(tmp_path, server_tls):
                         and client.authorization.refresh_generation
                         == connection.refresh_generation)
             assert client.authorized
+            assert client.authorization.authorization_version == connection.authorization_version
+            assert connection.authorization_version >= 1 + version_increment
             assert len(runtime.connections) == 1
             assert runtime.protocol_violations == []
         finally:
             await finish(store, task, stop)
+
+
+async def test_refresh_rejects_decreasing_authorization_version(tmp_path, server_tls):
+    async with make_runtime(server_tls, authorization_lifetime=1.0) as runtime:
+        def change_version(connection, request):
+            delta = 1 if request.refresh_generation == 1 else -1
+            return update_authorization_version(connection, delta)
+
+        runtime.refresh_policy = change_version
+        _, config = deploy(tmp_path, runtime)
+        client, store, task, stop, _ = start(tmp_path, config)
+        try:
+            await asyncio.wait_for(task, 6)
+            assert client.fatal == common.UNAUTHENTICATED
+            assert len(runtime.connections) == 1
+            assert len(runtime.connections[0].refreshes) == 2
+        finally:
+            stop.set()
+            store.close()
 
 
 async def test_refresh_conflict_forces_new_connection_generation(tmp_path, server_tls):

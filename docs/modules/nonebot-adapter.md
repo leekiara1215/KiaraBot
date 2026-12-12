@@ -62,7 +62,7 @@ journal、Bridge 身份与健康端口均按适配器实例隔离。
 
 注册与授权：以部署 CA 建立 server-verified TLS（适配器不出示客户端证书，无 insecure 回退），gRPC metadata 只带一个 `authorization: Bearer <bootstrap>`；首帧 `RegisterAdapterRequest` 含 `adapter_instance_id`、`RequestContext`、`Account` 与声明的 Action 能力。成功响应必须同时通过：`required_protocol_version == kiarabot.v1`、`assigned_instance_id == ADAPTER_INSTANCE_ID`、`Fence` 与 `ConnectionAuthorization` 完整且 fence 一致、`principal_id` 等于实例、心跳间隔 1–300 秒；`effective_capabilities` 是后续可执行 Action 的唯一种类来源。之后每帧携带完整 fence + 当前 `connection_proof`。
 
-授权轮换：在到期前 `min(10s, lifetime/2)` 发起单飞 `RefreshConnectionAuthorization`；轮换在途时不再用旧材料发送其他帧，成功后原子替换 proof/refresh 与 generation；`CONFLICT`/超时/响应丢失关闭旧流并用仍有效 bootstrap 重连，产生新 `connection_generation`；`PERMISSION_DENIED`/`UNAUTHENTICATED`（撤销/失权）终止进程并非零退出。
+授权轮换：在到期前 `min(10s, lifetime/2)` 发起单飞 `RefreshConnectionAuthorization`；轮换在途时不再用旧材料发送其他帧，成功后原子替换 proof/refresh 与 generation。心跳持久化后，Runtime 返回的 `authorization_version` 可以增加；客户端接受相同或增加的版本，保持主体、fence 与凭据版本校验，并拒绝授权版本回退。`CONFLICT`/超时/响应丢失关闭旧流并用仍有效 bootstrap 重连，产生新 `connection_generation`；`PERMISSION_DENIED`/`UNAUTHENTICATED`（撤销/失权）终止进程并非零退出。
 
 事件路径：NoneBot 收到消息/好友请求后先映射：`self_id` 必须等于本 bot 平台 ID（不一致为 `PERMISSION_DENIED`），消息段支持 text/image/at/reply，其他段降级为 `UNKNOWN`；会话 ID 使用 OneBot 原生数字 ID，由 `ConversationRef.type` 区分群/私聊；超出 1024 段或 1 MiB 为 `INVALID_ARGUMENT`。映射结果先在本地 outbox 原子分配会话 sequence 并持久化，才上报 Runtime；只有 `PERSISTED`/`DUPLICATE` 才释放 outbox 项。`REJECTED` 中 `retryable=true` 或 `RATE_LIMITED` 背压保留 pending，按 `retry_after_ms` 退避重连重投；永久拒绝记录 failed 与稳定码。
 

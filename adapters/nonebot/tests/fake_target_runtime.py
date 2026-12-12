@@ -60,6 +60,7 @@ class Connection:
     refresh_generation: int
     authorization_expires: float
     registration: object
+    authorization_version: int = 1
     heartbeats: list = field(default_factory=list)
     events: list = field(default_factory=list)
     refreshes: list = field(default_factory=list)
@@ -313,7 +314,7 @@ class FakeTargetRuntime(services.AdapterBridgeServicer):
             refresh_credential=connection.refresh_credential,
             refresh_generation=connection.refresh_generation,
             principal_id=connection.entry.instance_id, credential_version=1,
-            authorization_version=1)
+            authorization_version=connection.authorization_version)
 
     async def _fence_ok(self, frame, connection: Connection) -> bool:
         if not frame.HasField('fence') or frame.connection_proof != connection.proof:

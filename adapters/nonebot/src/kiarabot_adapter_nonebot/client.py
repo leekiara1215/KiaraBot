@@ -211,7 +211,7 @@ class BridgeClient:
             authorization, expected_fence=self._fence)
         if (refreshed.principal_id != self._authorization.principal_id
                 or refreshed.credential_version != self._authorization.credential_version
-                or refreshed.authorization_version != self._authorization.authorization_version
+                or refreshed.authorization_version < self._authorization.authorization_version
                 or refreshed.refresh_generation <= self._authorization.refresh_generation
                 or refreshed.proof == self._authorization.proof
                 or not refreshed.valid(self._now())):
