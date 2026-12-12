@@ -641,7 +641,11 @@ public:
     if (!request->has_context() || !context_from_wire(request->context(), false, call_context)) {
       return invalid_status();
     }
-    auto reply = application_.get_configuration({caller, call_context, {request->model_id()}});
+    auto reply = application_.get_configuration({caller,
+                                                 call_context,
+                                                 {request->model_id()},
+                                                 request->include_balance(),
+                                                 request->include_models()});
     if (const auto* failure = std::get_if<t::Failure>(&reply)) {
       return error_status(*failure, call_context.request_id, call_context.trace_id);
     }
@@ -650,6 +654,17 @@ public:
     response->set_secret_configured(value.secret_configured);
     response->set_secret_version(value.secret_version.value);
     timestamp(value.observed_at, response->mutable_observed_at());
+    for (const auto& amount : value.account_balance) {
+      auto* balance = response->add_account_balance();
+      balance->set_currency(amount.currency);
+      balance->set_amount(amount.amount);
+    }
+    if (value.provider_catalog) {
+      auto* catalog = response->mutable_provider_catalog();
+      for (const auto& id : *value.provider_catalog) {
+        catalog->add_model_ids(id);
+      }
+    }
     return grpc::Status::OK;
   }
 

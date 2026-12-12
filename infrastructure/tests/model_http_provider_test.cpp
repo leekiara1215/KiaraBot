@@ -407,6 +407,42 @@ void request_validation() {
   check(server.requests() == baseline_requests, "invalid request never reaches the network");
 }
 
+void balance_requires_the_official_deepseek_endpoint() {
+  auto provider = open_provider();
+  check(provider->supports_account_balance("https://api.deepseek.com/chat/completions"),
+        "DeepSeek preset supports balance");
+  check(provider->supports_account_balance("https://api.deepseek.com/v1/chat/completions"),
+        "DeepSeek compatibility prefix supports balance");
+  LoopbackServer server([](const std::string&) {
+    return http_response(200, "OK",
+                         R"({"balance_infos":[{"currency":"CNY","total_balance":"0"}]})");
+  });
+  const auto request = request_for(server.endpoint());
+  check(!provider->supports_account_balance(request.endpoint) &&
+            provider->account_balance(request.endpoint, request.secret, 500).empty() &&
+            server.requests() == 0,
+        "custom endpoints never receive a billing request or its credential");
+}
+
+void catalog_is_a_same_origin_get() {
+  auto provider = open_provider();
+  LoopbackServer server([](const std::string&) {
+    return http_response(
+        200, "OK", R"({"data":[{"id":"model-b"},{"id":"model-a"},{"id":"model-b"},{"id":42}]})");
+  });
+  const auto request = request_for(server.endpoint());
+  const auto models = provider->list_models(request.endpoint, request.secret, 1000);
+  check(models == std::vector<std::string>{"model-a", "model-b"}, "catalog returns unique IDs");
+  check(server.request().starts_with("GET /v1/models HTTP/") &&
+            server.request().find("Authorization: Bearer test-secret") != std::string::npos,
+        "sibling endpoint uses the configured bearer");
+  LoopbackServer redirect([&](const std::string&) {
+    return http_response(302, "Found", "redirect", "Location: " + server.endpoint() + "\r\n");
+  });
+  check(!provider->list_models(redirect.endpoint(), request.secret, 1000) && server.requests() == 1,
+        "catalog redirects are never followed");
+}
+
 } // namespace
 
 int main() {
@@ -416,6 +452,8 @@ int main() {
     malformed_and_unknown();
     timeout_and_connection();
     request_validation();
+    balance_requires_the_official_deepseek_endpoint();
+    catalog_is_a_same_origin_get();
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
     return 1;

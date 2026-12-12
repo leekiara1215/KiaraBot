@@ -19,7 +19,7 @@ API。产品路径不调用 Docker。
   传递，秘密不进入 argv。输出为 `{ok, code, data, message?}`，由产品 CLI 定义业务行为。
 - `shell_info()`：版本、资源位置、数据目录和当前操作标识。
 - `choose_file(kind)`：固定用途的系统文件选择器，只返回用户选择的路径。
-- `open_destination(destination)`：仅打开本实例面板、QQ WebUI 或固定数据/日志目录。
+- `open_destination(destination)`：打开本实例面板、QQ WebUI、固定数据/日志目录或白名单中的服务商账单页。
 - `report_shell_test(payload)`：仅在显式 `--shell-self-test` 启动时可用，写入指定验证报告。
 
 动作执行通过后台线程，串行化安装与生命周期修改；输入最多 64 KiB，stdout 最多 4 MiB。
@@ -131,14 +131,24 @@ Rust 11 项测试、fmt、严格 clippy 和 release 构建通过；本文相对�
 
 ### 模型服务
 
-「模型服务」默认打开 OpenAI 预设。OpenAI、DeepSeek、Google Gemini 和阿里云百炼（北京）
-预设提供服务商的兼容接口地址、常用模型以及手动输入模型 ID 的选项。选择预设和模型后，
-填写对应服务商的 API Key 即可保存。「通用配置」可手填显示名称、HTTP(S) 接口地址、
-模型 ID 和 API Key，适用于其他 OpenAI Chat Completions 兼容服务、代理和自定义接入地址。
+「模型服务」在服务商选择区上方显示「已绑定的模型」列表，通过 `model-status` 读取当前
+桌面实例保存的模型，显示服务商、模型 ID、接口地址、API Key 保存状态和账户余额。首次
+读取时，尚未编辑的表单会回填保存的配置。没有保存配置
+时默认打开 OpenAI 预设。OpenAI、DeepSeek、Google Gemini 和阿里云百炼（北京）
+预设提供服务商的兼容接口地址。下方模型下拉框通过 `model-catalog` 自动读取当前服务商
+返回的模型 ID。切换服务商、填写密钥或更改通用配置地址会重新核对可用模型。已绑定的端点
+可复用已保存密钥，新的端点在填写 API Key 后加载。更改通用配置地址会清空表单里的密钥。
+加载失败时仍可手动输入模型 ID。
+旧请求的结果不会覆盖切换后的下拉框。通用配置适用于其他 OpenAI Chat Completions 兼容服务、
+代理和自定义接入地址。
 
 预设与通用配置均通过 `model-config` 保存当前桌面实例的模型配置。切换服务商或提交表单时
 清空密钥。保存失败显示现有错误码，保留当前配置字段以便修正。保存成功后由产品后端按现有流程
-启用 AI 回复。实际模型调用和计费由服务商处理，保存时不发起试用请求。
+启用 AI 回复。保存动作结束后重新读取配置，回复模式切换失败时也会核对已保存的设置。
+
+模型列表随页面打开、保存操作结束或点击工作台顶部原有的刷新入口更新。DeepSeek 官方接口显示账户余额与币种。
+OpenAI、Gemini 和百炼提供官方账单入口，在系统默认浏览器中打开。通用服务地址显示暂不支持
+查询。服务不可用、查询失败、密钥缺失与尚未保存配置分别显示；余额读取独立于模型推理调用。
 
 预设参数参见 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)、
 [DeepSeek API](https://api-docs.deepseek.com/)、[Gemini OpenAI 兼容接口](https://aistudio.google.com/docs/openai)、

@@ -10,6 +10,7 @@ import argparse
 from contextlib import contextmanager, redirect_stdout
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -47,12 +48,13 @@ _launcher_spec.loader.exec_module(kiarabot)
 ACTIONS = frozenset(('status', 'install', 'start', 'stop', 'doctor', 'diagnostics',
                     'backup', 'restore', 'admin-password', 'trust-ca', 'plugin-list',
                     'plugin-import', 'plugin-enable', 'plugin-disable', 'plugin-uninstall',
-                    'plugin-config', 'model-config', 'qq-detect', 'qq-install',
+                    'plugin-config', 'model-config', 'model-status', 'model-catalog', 'qq-detect', 'qq-install',
                     'qq-start', 'qq-stop', 'qq-status', 'qq-connect', 'qq-login-view',
                     'qq-logout', 'qq-save-adapter', 'qq-start-adapter', 'qq-stop-adapter',
                     'message-list', 'persona-list', 'persona-import', 'persona-save', 'persona-select'))
 READ_ACTIONS = frozenset(('status', 'doctor', 'diagnostics', 'admin-password',
-                         'plugin-list', 'qq-detect', 'qq-status', 'qq-login-view', 'message-list'))
+                         'plugin-list', 'qq-detect', 'qq-status', 'qq-login-view', 'message-list',
+                         'model-status', 'model-catalog'))
 MAX_REQUEST = 1024 * 1024
 MAX_PACKAGE = 64 * 1024 * 1024
 BUILTINS = ('local-reply', 'ai-reply', 'reminder')
@@ -70,6 +72,46 @@ def text(value, name, *, maximum=4096, required=True):
     if not isinstance(value, str) or (required and not value) or len(value) > maximum or '\0' in value:
         raise ProductError('input_invalid', '%s is invalid' % name)
     return value
+
+
+def model_catalog_address(endpoint):
+    endpoint = text(endpoint, 'base_url', maximum=2048)
+    try:
+        parsed = urllib.parse.urlsplit(endpoint)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        raise ProductError('input_invalid', 'Invalid model catalog address') from None
+    if (not host or port == 0 or '@' in parsed.netloc or re.search(r'[^!-~]|[?#\\]', endpoint)
+            or not (parsed.scheme == 'https' or
+                    (parsed.scheme == 'http' and host in ('127.0.0.1', 'localhost')))):
+        raise ProductError('input_invalid', 'Model catalog requires HTTPS or local HTTP')
+    path = parsed.path.rstrip('/').removesuffix('/chat/completions')
+    return parsed.scheme, host, port or (443 if parsed.scheme == 'https' else 80), path + '/models'
+
+
+def fetch_provider_models(address, api_key):
+    scheme, host, port, path = address
+    connection_type = http.client.HTTPSConnection if scheme == 'https' else http.client.HTTPConnection
+    connection = connection_type(host, port, timeout=4)
+    try:
+        connection.request('GET', path, headers={'Authorization': 'Bearer ' + api_key,
+                                                 'Accept': 'application/json'})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ProductError('model_catalog_unavailable', 'Provider model catalog is unavailable')
+        size_limit = 1024 * 1024
+        raw = response.read(size_limit + 1)
+        document = json.loads(raw) if len(raw) <= size_limit else None
+        entries = document.get('data') if isinstance(document, dict) else None
+        if not isinstance(entries, list):
+            raise ProductError('model_catalog_unavailable', 'Invalid provider model catalog')
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        raise ProductError('model_catalog_unavailable', 'Provider model catalog is unavailable') from None
+    finally:
+        connection.close()
+    ids = (entry.get('id') for entry in entries if isinstance(entry, dict))
+    return sorted({model for model in ids if isinstance(model, str) and
+                   re.fullmatch(r'[!-~]{1,128}', model)})[:512]
 
 
 def qq_number(value):
@@ -1209,6 +1251,54 @@ class Product:
                     raise
         return {'restored': True, 'stopped': True, 'recovery_backup': rescue['path']}
 
+    def read_model_configuration(self, model_id, *, include_balance=False, include_models=False):
+        scope = {'resources': [{'kind': 'RESOURCE_MODEL', 'id': model_id}]}
+        query = {'scope': json.dumps(scope)}
+        if include_balance:
+            query['include_balance'] = 'true'
+        if include_models:
+            query['include_models'] = 'true'
+        try:
+            return self.client().request_authenticated(
+                'GET', '/api/v1/models/' + model_id + '/configuration?' + urllib.parse.urlencode(query))
+        except messaging.ControlError as error:
+            if error.code != 'NOT_FOUND':
+                raise
+            return None
+
+    def model_status(self, payload):
+        include_balance = payload.get('include_balance', False)
+        if not isinstance(include_balance, bool):
+            raise ProductError('input_invalid', 'include_balance must be a boolean')
+        model_id = self.registry().get('model_id')
+        result = self.read_model_configuration(model_id, include_balance=include_balance) if model_id else None
+        if result is None:
+            return {'configuration': None, 'account_balance': []}
+        config = result['config']
+        return {'configuration': {'alias': config['alias'], 'endpoint': config['endpoint'],
+                                  'model': config['provider_model'],
+                                  'secret_configured': result['secret_configured'] is True},
+                'account_balance': [{'currency': entry['currency'], 'amount': entry['amount']}
+                                    for entry in result.get('account_balance', [])]}
+
+    def model_catalog(self, payload):
+        address = model_catalog_address(payload.get('base_url'))
+        api_key = text(payload.get('api_key'), 'api_key', required=False)
+        if api_key:
+            if not re.fullmatch(r'[!-~]+', api_key):
+                raise ProductError('input_invalid', 'Invalid model API Key')
+            return {'model_ids': fetch_provider_models(address, api_key)}
+        model_id = self.registry().get('model_id')
+        existing = self.read_model_configuration(model_id) if model_id else None
+        if not existing or not existing['secret_configured'] or address != model_catalog_address(
+                existing['config']['endpoint']):
+            raise ProductError('model_catalog_key_required', 'Enter the API Key for this endpoint')
+        result = self.read_model_configuration(model_id, include_models=True)
+        if (not result or result.get('provider_catalog') is None or
+                address != model_catalog_address(result['config']['endpoint'])):
+            raise ProductError('model_catalog_unavailable', 'Provider model catalog is unavailable')
+        return result['provider_catalog']
+
     def model_config(self, payload):
         self.require_installed()
         name = text(payload.get('name') or 'default', 'name', maximum=128)
@@ -1226,13 +1316,8 @@ class Product:
         self.save(document)
         self.grant([('RESOURCE_MODEL', model_id, ('model.manage', 'model.read', 'model.chat', 'resource.read'))])
         client = self.client()
-        version = None
-        try:
-            query = urllib.parse.urlencode({'scope': json.dumps({'resources': [{'kind': 'RESOURCE_MODEL', 'id': model_id}]})})
-            existing = client.request_authenticated('GET', '/api/v1/models/' + model_id + '/configuration?' + query)
-            version = (existing.get('config') or {}).get('version')
-        except messaging.ControlError as error:
-            if error.code != 'NOT_FOUND': raise
+        existing = self.read_model_configuration(model_id) or {}
+        version = (existing.get('config') or {}).get('version')
         body = {'config': {'model_id': model_id, 'alias': name, 'provider_kind': 'openai_chat_completions',
                            'endpoint': endpoint, 'provider_model': model, 'timeout_ms': 30000,
                            'version': version or '1', 'max_concurrency': 4}}
@@ -1277,7 +1362,9 @@ class Product:
                   'stop': self.stop, 'doctor': self.doctor, 'diagnostics': self.diagnostics,
                   'plugin-import': self.import_plugin, 'plugin-list': self.plugin_list,
                   'plugin-uninstall': self.uninstall_plugin, 'plugin-config': self.plugin_config,
-                  'model-config': self.model_config, 'qq-connect': self.connect_qq,
+                  'model-config': self.model_config, 'model-status': self.model_status,
+                  'model-catalog': self.model_catalog,
+                  'qq-connect': self.connect_qq,
                   'qq-save-adapter': self.save_qq_adapter, 'qq-start-adapter': self.start_qq_adapter,
                   'qq-stop-adapter': self.stop_qq_adapter,
                   'qq-stop': self.stop_native_qq, 'qq-logout': self.logout_qq, 'message-list': self.message_list,

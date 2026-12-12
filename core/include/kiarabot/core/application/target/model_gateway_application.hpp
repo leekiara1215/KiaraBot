@@ -34,6 +34,8 @@ struct ModelConfigurationView {
   ResourceVersion secret_version{0};
   bool secret_configured = false;
   TimePoint observed_at;
+  std::vector<ModelBalanceAmount> account_balance{};
+  std::optional<std::vector<std::string>> provider_catalog{};
 };
 
 struct ModelChatCommand {
@@ -101,6 +103,8 @@ struct ModelConfigurationQuery {
   ModelCaller caller;
   ModelCallContext context;
   ResourceId model_id;
+  bool include_balance = false;
+  bool include_models = false;
 };
 
 struct ModelResolveCallCommand {

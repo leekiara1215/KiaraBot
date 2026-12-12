@@ -66,6 +66,19 @@ class ModelProviderPort {
 public:
   virtual ~ModelProviderPort() = default;
   virtual ModelProviderResult chat(const ModelProviderRequest& request) = 0;
+  virtual bool supports_account_balance(std::string_view) const noexcept {
+    return false;
+  }
+  // Returns exact amounts, or an empty list on failure. Never retains the borrowed secret.
+  virtual std::vector<ModelBalanceAmount> account_balance(std::string_view, SecretView,
+                                                          std::uint32_t) {
+    return {};
+  }
+  // A supported empty list is successful. Unavailable catalogs return nullopt.
+  virtual std::optional<std::vector<std::string>> list_models(std::string_view, SecretView,
+                                                              std::uint32_t) {
+    return std::nullopt;
+  }
   virtual bool supports_streaming() const noexcept {
     return false;
   }

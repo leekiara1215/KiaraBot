@@ -370,7 +370,19 @@ std::optional<OwnerHttpResult> handle_models(const RequestContext& context, cons
     }
     if (tail == "configuration" && request.method == "GET") {
       auto scope = single_model_scope(*query, model_id, true);
-      if (!scope) {
+      const auto read_flag = [&](const char* name) -> std::optional<bool> {
+        const auto value = query->find(name);
+        if (value == query->end() || value->second == "false") {
+          return false;
+        }
+        if (value->second == "true") {
+          return true;
+        }
+        return std::nullopt;
+      };
+      const auto balance = read_flag("include_balance");
+      const auto models = read_flag("include_models");
+      if (!scope || !balance || !models) {
         return invalid();
       }
       auto delegation = dispatch(wire::PERMISSION_MODEL_MANAGE, *scope);
@@ -381,6 +393,8 @@ std::optional<OwnerHttpResult> handle_models(const RequestContext& context, cons
       fill_context(input.mutable_context(), request, request_id, trace_id);
       input.set_model_id(std::string{model_id});
       *input.mutable_scope() = *scope;
+      input.set_include_balance(*balance);
+      input.set_include_models(*models);
       auto result = ports.model_->configuration(input, std::get<std::string>(delegation));
       if (const auto* failure = std::get_if<OwnerFailure>(&result)) {
         return context.failure(*failure);
@@ -394,6 +408,20 @@ std::optional<OwnerHttpResult> handle_models(const RequestContext& context, cons
       body["secret_version"] = uint64_text(response.secret_version());
       if (response.has_observed_at()) {
         body["observed_at"] = json_time(response.observed_at());
+      }
+      if (!response.account_balance().empty()) {
+        auto amounts = Json::array();
+        for (const auto& amount : response.account_balance()) {
+          amounts.push_back({{"currency", amount.currency()}, {"amount", amount.amount()}});
+        }
+        body["account_balance"] = std::move(amounts);
+      }
+      if (response.has_provider_catalog()) {
+        auto ids = Json::array();
+        for (const auto& id : response.provider_catalog().model_ids()) {
+          ids.push_back(id);
+        }
+        body["provider_catalog"] = {{"model_ids", std::move(ids)}};
       }
       return OwnerHttpResult{200, body.dump()};
     }

@@ -16,6 +16,118 @@ import layout
 import product
 
 
+def test_model_status_reads_legacy_model_and_projects_only_public_fields(tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save({'model_id': 'legacy-model', 'plugins': []})
+
+    def read(method, path):
+        parsed = urlsplit(path)
+        query = parse_qs(parsed.query)
+        assert method == 'GET' and parsed.path == '/api/v1/models/legacy-model/configuration'
+        assert query['include_balance'] == ['true']
+        assert json.loads(query['scope'][0]) == {
+            'resources': [{'kind': 'RESOURCE_MODEL', 'id': 'legacy-model'}]}
+        return {
+            'config': {'alias': 'deepseek', 'endpoint': 'https://api.deepseek.com/chat/completions',
+                       'provider_model': 'deepseek-test', 'secret': 'must-not-leak'},
+            'secret_configured': True,
+            'account_balance': [{'currency': 'CNY', 'amount': '0.00', 'secret': 'must-not-leak'}],
+        }
+
+    monkeypatch.setattr(instance, 'client', lambda: SimpleNamespace(request_authenticated=read))
+    assert instance.dispatch('model-status', {'include_balance': True}) == {
+        'configuration': {'alias': 'deepseek', 'endpoint': 'https://api.deepseek.com/chat/completions',
+                          'model': 'deepseek-test', 'secret_configured': True},
+        'account_balance': [{'currency': 'CNY', 'amount': '0.00'}],
+    }
+
+
+def test_model_status_distinguishes_absent_configuration_from_control_failure(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    empty = {'configuration': None, 'account_balance': []}
+    assert instance.model_status({}) == empty
+    instance.save({'model_id': 'assigned-but-not-saved', 'plugins': []})
+
+    def failed(code):
+        def read(method, path):
+            assert 'include_balance' not in path
+            raise product.messaging.ControlError(code, 'fixture')
+        return SimpleNamespace(request_authenticated=read)
+
+    monkeypatch.setattr(instance, 'client', lambda: failed('NOT_FOUND'))
+    assert instance.model_status({}) == empty
+    monkeypatch.setattr(instance, 'client', lambda: failed('UPSTREAM_UNAVAILABLE'))
+    with pytest.raises(product.messaging.ControlError) as failure:
+        instance.model_status({})
+    assert failure.value.code == 'UPSTREAM_UNAVAILABLE'
+
+
+def test_model_catalog_reuses_saved_key_only_for_matching_endpoint(tmp_path, monkeypatch):
+    instance = installed_product(tmp_path, monkeypatch)
+    instance.save({'model_id': 'saved-model', 'plugins': []})
+    seen = []
+
+    def read(model_id, *, include_models=False):
+        assert model_id == 'saved-model'
+        seen.append(include_models)
+        return {'config': {'endpoint': 'https://api.deepseek.com/chat/completions'},
+                'secret_configured': True,
+                'provider_catalog': {'model_ids': ['available-id']} if include_models else None}
+
+    monkeypatch.setattr(instance, 'read_model_configuration', read)
+    with pytest.raises(product.ProductError) as mismatch:
+        instance.model_catalog({'base_url': 'https://api.openai.com/v1'})
+    assert mismatch.value.code == 'model_catalog_key_required'
+    assert seen == [False]
+    assert instance.dispatch('model-catalog', {'base_url': 'https://api.deepseek.com/'}) == {
+        'model_ids': ['available-id']}
+    assert seen == [False, False, True]
+
+
+def test_model_catalog_with_draft_key_reads_the_same_origin_without_redirect(tmp_path, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    seen = []
+
+    class Provider(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers['Authorization']))
+            if self.path == '/redirect/models':
+                self.send_response(302)
+                self.send_header('Location', '/v1/models')
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"b"},{"id":"a"},{"id":"a"},{"id":42}]}')
+
+        def log_message(self, *_):
+            pass
+
+    instance = installed_product(tmp_path, monkeypatch)
+    with HTTPServer(('127.0.0.1', 0), Provider) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            base = f'http://127.0.0.1:{server.server_port}'
+            assert instance.model_catalog({'base_url': base + '/v1/chat/completions',
+                                           'api_key': 'in-memory-key'}) == {'model_ids': ['a', 'b']}
+            with pytest.raises(product.ProductError) as redirected:
+                instance.model_catalog({'base_url': base + '/redirect', 'api_key': 'in-memory-key'})
+            assert redirected.value.code == 'model_catalog_unavailable'
+            with pytest.raises(product.ProductError) as invalid:
+                instance.model_catalog({'base_url': base + '/v1?elsewhere', 'api_key': 'in-memory-key'})
+            assert invalid.value.code == 'input_invalid'
+        finally:
+            server.shutdown()
+            worker.join()
+    assert seen == [('/v1/models', 'Bearer in-memory-key'), ('/redirect/models', 'Bearer in-memory-key')]
+    assert not instance.registry().get('model_id')
+
+
 @pytest.mark.parametrize('ai', [False, True])
 def test_reply_mode_stops_previous_before_enabling_default(tmp_path, monkeypatch, ai):
     instance = installed_product(tmp_path, monkeypatch)

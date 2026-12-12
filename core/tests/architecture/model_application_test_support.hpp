@@ -510,11 +510,24 @@ public:
   int calls = 0;
   t::ModelProviderRequest last;
   std::function<void()> on_chat;
+  std::function<std::vector<t::ModelBalanceAmount>(t::SecretView, std::uint32_t)> on_balance;
+  std::function<std::optional<std::vector<std::string>>(t::SecretView)> on_list_models;
   std::function<t::ModelProviderStreamResult(
       const t::ModelProviderRequest&, t::ModelProviderStreamSink&, t::ModelStreamCancellation)>
       stream;
   bool supports_streaming() const noexcept override {
     return static_cast<bool>(stream);
+  }
+  bool supports_account_balance(std::string_view) const noexcept override {
+    return static_cast<bool>(on_balance);
+  }
+  std::vector<t::ModelBalanceAmount> account_balance(std::string_view, t::SecretView secret,
+                                                     std::uint32_t timeout_ms) override {
+    return on_balance(secret, timeout_ms);
+  }
+  std::optional<std::vector<std::string>> list_models(std::string_view, t::SecretView secret,
+                                                      std::uint32_t) override {
+    return on_list_models(secret);
   }
   t::ModelProviderStreamResult chat_stream(const t::ModelProviderRequest& request,
                                            t::ModelProviderStreamSink& sink,

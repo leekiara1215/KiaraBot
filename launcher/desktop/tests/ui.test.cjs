@@ -12,6 +12,8 @@ function setup(status={installed:false,running:false,phase:'not_installed',servi
   const calls=[];
   const intervals=[];
   dom.window.setInterval=(callback,delay)=>{intervals.push({callback,delay});return intervals.length;};
+  const setTimeout = dom.window.setTimeout.bind(dom.window);
+  dom.window.setTimeout = (callback, delay) => setTimeout(callback, delay === 450 ? 5 : delay);
   dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   dom.window.HTMLDialogElement.prototype.close=function(){this.open=false;};
   dom.window.__TAURI__={core:{invoke:async(command,args={})=>{
@@ -58,33 +60,122 @@ test('server-controlled plugin names are escaped',async()=>{
   try{await tick();document.querySelector('[data-page="plugins"]').click();await tick();assert.match(document.querySelector('#content').textContent,/<img src=x/);assert.equal(document.querySelector('#content img'),null);assert.equal(dom.window.compromised,undefined);}finally{dom.window.close();}
 });
 
-test('provider presets need only a key and submit the existing model-config payload', async () => {
-  const { dom, document, calls } = setup();
+test('provider presets auto-load their catalogs after key entry and submit the selected model', async () => {
+  const presets = [
+    ['openai', 'https://api.openai.com/v1', 'openai-live-fixture'],
+    ['deepseek', 'https://api.deepseek.com', 'deepseek-live-fixture'],
+    ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-live-fixture'],
+    ['qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-live-fixture'],
+  ];
+  const { dom, document, calls } = setup(undefined, {
+    'model-catalog': async ({base_url}) => ({
+      ok: true, data: {model_ids: [presets.find(([, url]) => url === base_url)[2]]},
+    }),
+  });
   try {
     await tick();
     document.querySelector('[data-page="models"]').click();
     const form = document.querySelector('#model-form');
     assert.equal(form.elements.model_provider.value, 'openai');
-    const presets = [
-      ['openai', 'https://api.openai.com/v1', 'gpt-6-luna'],
-      ['deepseek', 'https://api.deepseek.com', 'deepseek-flash'],
-      ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-3.8-flash'],
-      ['qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'],
-    ];
+    const choice = document.querySelector('#model-preset-choice');
     for (const [name, base_url, model] of presets) {
       form.querySelector(`[value="${name}"]`).click();
       assert.equal(document.querySelector('#model-endpoint-value').textContent, base_url);
-      assert.equal(document.querySelector('#model-preset-choice').value, model);
+      assert.equal(choice.value, '');
       form.elements.api_key.value = 'private-model-key';
+      form.elements.api_key.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+      await tick();
+      assert.equal(choice.value, model);
       form.requestSubmit();
       assert.equal(form.elements.api_key.value, '');
       await tick();
     }
-    const actions = calls.filter(call => call.command === 'product_action' && call.args.action !== 'status');
+    const actions = calls.filter(call => call.args.action === 'model-config');
     assert.deepEqual(actions.map(({ args }) => args.action), presets.map(() => 'model-config'));
     assert.deepEqual(actions.map(({ args }) => ({ ...args.payload })),
       presets.map(([name, base_url, model]) => ({ name, base_url, model, api_key: 'private-model-key' })));
+    assert.deepEqual(calls.filter(call => call.args.action === 'model-catalog')
+      .map(({args}) => ({...args.payload})),
+      presets.map(([, base_url]) => ({base_url, api_key: 'private-model-key'})));
     assert.ok(!document.body.textContent.includes('private-model-key'));
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('bound model appears above provider settings and the top refresh updates its balance', async () => {
+  let amount = '0.00';
+  const { dom, document, calls } = setup(undefined, {
+    'model-status': async () => ({ ok: true, data: {
+      configuration: { alias: 'deepseek', endpoint: 'https://api.deepseek.com/chat/completions',
+        model: 'saved-manual-model', secret_configured: true },
+      account_balance: [{ amount, currency: 'CNY' }],
+    } }),
+    'model-catalog': async () => ({ok: true, data: {model_ids: ['saved-manual-model', 'other-id']}}),
+  });
+  try {
+    await tick();
+    document.querySelector('[data-page="models"]').click();
+    await tick();
+    const form = document.querySelector('#model-form');
+    const saved = document.querySelector('#model-binding-results');
+    const listSection = saved.closest('section');
+    assert.equal(listSection.querySelector('h2').textContent, '已绑定的模型');
+    assert.equal(listSection.nextElementSibling, form);
+    assert.equal(listSection.querySelectorAll('li').length, 1);
+    assert.equal(listSection.querySelector('button'), null);
+    assert.equal(form.elements.model_provider.value, 'deepseek');
+    assert.equal(document.querySelector('#model-preset-choice').value, 'saved-manual-model');
+    assert.equal(form.elements.api_key.value, '');
+    assert.match(saved.textContent, /已保存/);
+    assert.match(saved.textContent, /0\.00 CNY/);
+    form.querySelector('[value="openai"]').click();
+    form.elements.api_key.value = 'new-draft-key';
+    amount = '12.50';
+    document.querySelector('#refresh').click();
+    await tick();
+    assert.equal(form.elements.model_provider.value, 'openai');
+    assert.equal(form.elements.api_key.value, 'new-draft-key');
+    assert.match(saved.textContent, /DeepSeek/);
+    assert.match(saved.textContent, /12\.50 CNY/);
+    assert.deepEqual(calls.filter(call => call.args.action === 'model-status')
+      .map(call => call.args.payload.include_balance), [true, true]);
+    assert.deepEqual(calls.filter(call => call.args.action === 'model-catalog')
+      .map(({args}) => ({...args.payload})), [{base_url: 'https://api.deepseek.com'}]);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('saved configuration is re-read after an unsuccessful reply mode switch', async () => {
+  let configuration = null;
+  const { dom, document, calls } = setup(undefined, {
+    'model-status': async () => ({ ok: true, data: { configuration, account_balance: [] } }),
+    'model-config': async () => {
+      configuration = { alias: 'openai', endpoint: 'https://api.openai.com/v1/chat/completions',
+        model: 'gpt-6-luna', secret_configured: true };
+      return { ok: false, code: 'reply_mode_recovery_pending' };
+    },
+  });
+  try {
+    await tick();
+    document.querySelector('[data-page="models"]').click();
+    await tick();
+    const saved = document.querySelector('#model-binding-results');
+    assert.match(saved.textContent, /尚未绑定/);
+    const form = document.querySelector('#model-form');
+    form.elements.api_key.value = 'new-draft-key';
+    form.elements.model.value = 'gpt-6-luna';
+    form.requestSubmit();
+    await tick();
+    assert.match(document.querySelector('#feedback').textContent, /reply_mode_recovery_pending/);
+    assert.match(saved.textContent, /gpt-6-luna/);
+    assert.doesNotMatch(saved.textContent, /0\.00/);
+    saved.querySelector('[data-open="billing-openai"]').click();
+    assert.ok(calls.some(call => call.command === 'open_destination' &&
+      call.args.destination === 'billing-openai'));
+    assert.deepEqual(calls.filter(call => call.args.action === 'model-status')
+      .map(call => call.args.payload.include_balance), [true, false]);
   } finally {
     dom.window.close();
   }
@@ -93,6 +184,7 @@ test('provider presets need only a key and submit the existing model-config payl
 test('switching providers clears the key and manual model IDs work with the preset endpoint', async () => {
   const { dom, document, calls } = setup(undefined, {
     'model-config': async () => ({ ok: false, code: 'input_invalid' }),
+    'model-catalog': async () => ({ ok: false, code: 'model_catalog_unavailable' }),
   });
   try {
     await tick();
@@ -107,6 +199,9 @@ test('switching providers clears the key and manual model IDs work with the pres
     choice.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     assert.equal(manual.disabled, false);
     form.elements.api_key.value = 'new-provider-key';
+    form.elements.api_key.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+    await tick();
+    assert.match(document.querySelector('#model-catalog-status').textContent, /无法读取可用模型/);
     assert.equal(form.checkValidity(), false);
     manual.value = 'custom-model-id';
     form.requestSubmit();
@@ -122,6 +217,35 @@ test('switching providers clears the key and manual model IDs work with the pres
   }
 });
 
+test('catalog result from a previous provider is discarded after switching', async () => {
+  let finish;
+  const started = new Promise(resolve => { finish = resolve; });
+  let completeOld;
+  const {dom, document} = setup(undefined, {
+    'model-catalog': ({base_url}) => base_url === 'https://api.openai.com/v1'
+      ? new Promise(resolve => { completeOld = resolve; finish(); })
+      : Promise.resolve({ok: true, data: {model_ids: ['deepseek-current']}}),
+  });
+  try {
+    await tick();
+    document.querySelector('[data-page="models"]').click();
+    const form = document.querySelector('#model-form');
+    const key = form.elements.api_key;
+    const choice = document.querySelector('#model-preset-choice');
+    key.value = 'openai-key';
+    key.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+    await started;
+    form.querySelector('[value="deepseek"]').click();
+    key.value = 'deepseek-key';
+    key.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+    completeOld({ok: true, data: {model_ids: ['old-openai-model']}});
+    await tick();
+    assert.deepEqual(Array.from(choice.options, option => option.value), ['deepseek-current', '']);
+  } finally {
+    dom.window.close();
+  }
+});
+
 test('general configuration accepts an OpenAI-compatible endpoint and keeps its draft when switching', async () => {
   const { dom, document, calls } = setup();
   try {
@@ -130,7 +254,6 @@ test('general configuration accepts an OpenAI-compatible endpoint and keeps its 
     const form = document.querySelector('#model-form');
     form.querySelector('[value="custom"]').click();
     assert.equal(document.querySelector('#model-custom-fields').disabled, false);
-    assert.equal(document.querySelector('#model-preset-fields').hidden, true);
     form.elements.name.value = 'local-chat';
     form.elements.base_url.value = 'http://localhost:8000/v1/chat/completions';
     form.elements.model.value = 'local/text-model';
@@ -146,6 +269,34 @@ test('general configuration accepts an OpenAI-compatible endpoint and keeps its 
       name: 'local-chat', base_url: 'http://localhost:8000/v1/chat/completions',
       model: 'local/text-model', api_key: 'local-key',
     });
+  } finally {
+    dom.window.close();
+  }
+});
+
+test('editing a custom endpoint clears its draft credential before any automatic lookup', async () => {
+  const { dom, document, calls } = setup(undefined, {
+    'model-catalog': async () => ({ok: true, data: {model_ids: ['local-model']}}),
+  });
+  try {
+    await tick();
+    document.querySelector('[data-page="models"]').click();
+    const form = document.querySelector('#model-form');
+    form.querySelector('[value="custom"]').click();
+    const {base_url: address, api_key: key} = form.elements;
+    address.value = 'http://localhost:8000/v1';
+    address.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+    key.value = 'local-draft-key';
+    key.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+    await tick();
+    assert.equal(document.querySelector('#model-preset-choice').value, 'local-model');
+    address.value = 'https://different.example/v1';
+    address.dispatchEvent(new dom.window.Event('input', {bubbles: true}));
+    await tick();
+    assert.equal(key.value, '');
+    assert.equal(document.querySelector('#model-preset-choice').value, '');
+    assert.deepEqual(calls.filter(call => call.args.action === 'model-catalog')
+      .map(({args}) => args.payload.base_url), ['http://localhost:8000/v1']);
   } finally {
     dom.window.close();
   }

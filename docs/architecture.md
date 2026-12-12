@@ -85,7 +85,7 @@ control/api       ← panel
 | Runtime 运行时 | `kiarabot-runtime` | 账号与适配器绑定、插件安装/实例、事件 inbox/投递账本、Action/配额、插件 namespace、资源生命周期与 Host admission gate | 内部 gRPC mTLS owner 监听 + 外部 Adapter/Plugin Bridge 监听 |
 | Plugin Host 插件宿主 | `kiarabot-plugin-host` | 本机受管插件进程启停、执行日志、维护/排空、Host 管理面 | 主动连 Runtime 的 HostBridge（mTLS）；HostManagementService（owner mTLS，由 Control 调用） |
 | Scheduler 任务调度 | `kiarabot-scheduler` | 任务定义/occurrence、到期领取、向 Runtime 可靠交接 TimerTriggered、取消 | gRPC mTLS |
-| Model 模型网关 | `kiarabot-model` | 模型配置与加密 secret、Provider 调用、两次事务、streaming、调用记录 | gRPC mTLS |
+| Model 模型网关 | `kiarabot-model` | 模型配置与加密 secret、服务商模型目录和余额查询、Provider 调用、两次事务、streaming、调用记录 | gRPC mTLS |
 
 外围进程/单元：面板静态站（`panel/`，只访问 Control）、Adapter 实例（可部署在平台连接所在主机）、插件业务实例（受管或外部自管）、PostgreSQL 16.4、一次性初始化任务（`kiarabot-pg-initialize`、`kiarabot-identity-bootstrap`）。Control 与 Panel 都不拥有业务数据权威；反代/SSH 隧道只是访问入口。面板管理面覆盖机器人账号与适配器、插件启停与配置、模型与密钥、群白名单、任务、日志/审计与运行状态，全部受范围授权与敏感权限约束。
 

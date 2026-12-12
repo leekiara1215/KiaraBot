@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <regex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,6 +30,7 @@ namespace target = core::target;
 using Json = google::protobuf::Struct;
 
 constexpr std::size_t kMaximumResponseBytes = target::kModelMaximumProviderResponseBytes;
+constexpr char kDeepSeekBalanceUrl[] = "https://api.deepseek.com/user/balance";
 
 target::Failure failure(target::ErrorCode code,
                         std::optional<std::chrono::milliseconds> retry_after = std::nullopt) {
@@ -153,6 +155,31 @@ const google::protobuf::Value& field(const Json& object, const std::string& key)
   const auto found = object.fields().find(key);
   return found == object.fields().end() ? missing : found->second;
 }
+std::vector<target::ModelBalanceAmount> parse_deepseek_balance(const std::string& body) {
+  Json decoded;
+  if (!google::protobuf::util::JsonStringToMessage(body, &decoded).ok()) {
+    return {};
+  }
+  const auto& balances = field(decoded, "balance_infos").list_value();
+  if (balances.values_size() < 1 || balances.values_size() > 2) {
+    return {};
+  }
+  const std::regex decimal(R"(-?[0-9]+(\.[0-9]+)?)");
+  std::vector<target::ModelBalanceAmount> result;
+  for (const auto& balance : balances.values()) {
+    const auto& entry = balance.struct_value();
+    const auto& currency = field(entry, "currency").string_value();
+    const auto& total = field(entry, "total_balance").string_value();
+    if ((currency != "CNY" && currency != "USD") || total.size() > 40 ||
+        !std::regex_match(total, decimal) || std::ranges::any_of(result, [&](const auto& amount) {
+          return amount.currency == currency;
+        })) {
+      return {};
+    }
+    result.push_back({currency, total});
+  }
+  return result;
+}
 std::optional<std::uint64_t> tokens(const Json& usage, const std::string& key) {
   const auto& value = field(usage, key);
   const double count = value.number_value();
@@ -182,6 +209,39 @@ bool endpoint_allowed(const std::string& endpoint) {
          part(url.get(), CURLUPART_USER).empty() && part(url.get(), CURLUPART_PASSWORD).empty() &&
          part(url.get(), CURLUPART_QUERY).empty() && part(url.get(), CURLUPART_FRAGMENT).empty();
 }
+std::optional<std::string> read_provider_json(const std::string& url, target::SecretView secret,
+                                              std::uint32_t timeout_ms) {
+  if (!endpoint_allowed(url) || !target::valid_model_secret(secret) || timeout_ms == 0) {
+    return std::nullopt;
+  }
+  const CurlHandle curl(curl_easy_init());
+  if (!curl) {
+    return std::nullopt;
+  }
+  SecretString authorization{
+      "Authorization: Bearer " +
+      std::string(reinterpret_cast<const char*>(secret.data()), secret.size())};
+  const HeaderList headers(curl_slist_append(nullptr, authorization.value().c_str()));
+  std::string body;
+  if (!headers || curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()) != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_HTTPHEADER, headers.get()) != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, static_cast<long>(timeout_ms)) != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_PROXY, "") != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 0L) != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_PROTOCOLS_STR, "https,http") != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, receive) != CURLE_OK ||
+      curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &body) != CURLE_OK ||
+      curl_easy_perform(curl.get()) != CURLE_OK) {
+    return std::nullopt;
+  }
+  long http_status = 0;
+  if (curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &http_status) != CURLE_OK ||
+      http_status != 200) {
+    return std::nullopt;
+  }
+  return body;
+}
 std::uint32_t latency_ms(std::chrono::steady_clock::duration elapsed) {
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
   if (ms <= 0) {
@@ -200,6 +260,63 @@ public:
     } catch (...) {
       return unknown(target::ErrorCode::Internal);
     }
+  }
+  bool supports_account_balance(std::string_view endpoint) const noexcept override {
+    while (endpoint.ends_with('/')) {
+      endpoint.remove_suffix(1);
+    }
+    return endpoint == "https://api.deepseek.com/chat/completions" ||
+           endpoint == "https://api.deepseek.com/v1/chat/completions";
+  }
+  std::vector<target::ModelBalanceAmount> account_balance(std::string_view endpoint,
+                                                          target::SecretView secret,
+                                                          std::uint32_t timeout_ms) override {
+    if (!supports_account_balance(endpoint)) {
+      return {};
+    }
+    const auto body = read_provider_json(kDeepSeekBalanceUrl, secret, timeout_ms);
+    return body ? parse_deepseek_balance(*body) : std::vector<target::ModelBalanceAmount>{};
+  }
+  std::optional<std::vector<std::string>> list_models(std::string_view endpoint,
+                                                      target::SecretView secret,
+                                                      std::uint32_t timeout_ms) override {
+    const UrlHandle url(curl_url());
+    const std::string endpoint_text{endpoint};
+    if (!url || !endpoint_allowed(endpoint_text) ||
+        curl_url_set(url.get(), CURLUPART_URL, endpoint_text.c_str(), 0) != CURLUE_OK) {
+      return std::nullopt;
+    }
+    auto path = part(url.get(), CURLUPART_PATH);
+    while (path.ends_with('/')) {
+      path.pop_back();
+    }
+    constexpr std::string_view kCompletions = "/chat/completions";
+    if (!path.ends_with(kCompletions)) {
+      return std::nullopt;
+    }
+    path.replace(path.size() - kCompletions.size(), kCompletions.size(), "/models");
+    if (curl_url_set(url.get(), CURLUPART_PATH, path.c_str(), 0) != CURLUE_OK) {
+      return std::nullopt;
+    }
+    const auto body = read_provider_json(part(url.get(), CURLUPART_URL), secret, timeout_ms);
+    Json catalog;
+    if (!body || !google::protobuf::util::JsonStringToMessage(*body, &catalog).ok() ||
+        !field(catalog, "data").has_list_value()) {
+      return std::nullopt;
+    }
+    std::vector<std::string> ids;
+    for (const auto& entry : field(catalog, "data").list_value().values()) {
+      const auto& id = field(entry.struct_value(), "id").string_value();
+      if (target::valid_provider_model(id)) {
+        ids.push_back(id);
+      }
+    }
+    std::ranges::sort(ids);
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    if (ids.size() > 512) {
+      ids.resize(512);
+    }
+    return ids;
   }
   bool supports_streaming() const noexcept override {
     return true;

@@ -77,7 +77,7 @@ kiarabot-model（core/app/model_main.cpp → core/app/model_composition.cpp）
 | `GetModelMetadata`/`ListModelMetadata` | `model.read` | 2s/5s | 否 | 脱敏 metadata；list 必须是显式 scope 集 |
 | `UpdateModel`/`DisableModel`/`EnableModel` | `model.manage` | 5s/30s | 是 | 版本 CAS；管理 operation |
 | `RotateProviderSecret` | `model.manage` | 5s/30s | 是 | 只写不读；返回新 secret 版本 |
-| `GetModelConfiguration` | `model.manage` | 2s/5s | 否 | 只返回 `secret_configured`/`secret_version`，永不回显密钥 |
+| `GetModelConfiguration` | `model.manage` | 2s/5s | 否 | 返回脱敏配置和密钥状态，可选查询余额或模型目录 |
 | `ResolveModelCall` | `model.manage` | 5s/30s | 是 | UNKNOWN 终态处置，expected_version CAS |
 | `GetOperation` | `resource.read` | 2s/5s | 否 | 仅 model owner |
 | `ListOperationChanges` | `resource.read` | 500ms/500ms | 否 | owner 观察日志，600 秒窗口，cursor gap 返回 CONFLICT |
@@ -91,6 +91,13 @@ kiarabot-model（core/app/model_main.cpp → core/app/model_composition.cpp）
 - 身份只来自真实 mTLS 通道：Model 校验 delegation 结构、ticket 绑定叶证书、Runtime 二跳来源与 owner；`ModelCaller.owner` 不由请求字段提供。签名、audience、撤销与当前权限仍由 Identity 在线判定，结构校验本身从不授权。
 - 管理面与调用面权限分离：每个 RPC 只校验自身 `required_permission`，管理面权限不等于调用面授权；`Chat`/`ChatStream` 按精确模型资源授权，运行期每 1 秒复查，撤权/过期立即停止输出。
 - secret 只在内存中出现：根密钥部署注入、不入库；Provider 请求头携带 secret；日志、审计、错误、outbox、流事件与结果均不含 secret 或 prompt 正文。
+- `GetModelConfiguration` 仅在 `include_balance` 为 true 时查询余额。结束配置读取事务后，
+  用同一快照中的密钥向 DeepSeek 固定官方 HTTPS 端点发出一次只读请求，不跟随重定向。
+  请求受剩余 RPC 期限约束，最长 1.5 秒。未配置密钥、其他端点、查询失败时省略金额，
+  仍可读取配置。返回币种和原始十进制总额，不暴露外部错误文本，不产生模型调用记录。
+- `include_models=true` 使用同一份配置快照及密钥查询同源模型目录。请求受剩余 RPC 期限约束，
+  最长 1.5 秒。目录只返回最多 512 个去重的模型 ID，空目录与查询不可用分别表示成功空列表和
+  缺少目录字段。目录是服务商声明的 ID，读取过程不发起模型推理来验证可用性。
 - 流式终帧只由真实 Provider 事实 + txn2 生成，防止把网络截断伪装成 COMPLETED；`may_have_billed` 只在明确已知未计费时置 false。
 - 管理写命令使用幂等键与命令指纹；重放前重新鉴权，同键异内容 CONFLICT；管理 operation 有独立审计。
 

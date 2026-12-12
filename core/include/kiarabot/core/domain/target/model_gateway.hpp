@@ -93,6 +93,11 @@ struct ModelMessage {
   std::string text;
 };
 
+struct ModelBalanceAmount {
+  std::string currency;
+  std::string amount;
+};
+
 // Provider-facing call shape. The secret is borrowed only for this call and must not be retained.
 struct ModelProviderRequest {
   std::string endpoint;

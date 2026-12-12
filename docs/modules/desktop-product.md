@@ -13,7 +13,7 @@ stdout始终只有一个 `{ok,code,data,message?}` JSON对象。秘密不得放a
 同一实例变更通过非阻塞flock互斥，冲突返回 `operation_in_progress`。
 
 动作：status、install、start、stop、doctor、diagnostics、backup、restore、admin-password、
-trust-ca；plugin-list/import/enable/disable/uninstall/config；model-config；
+trust-ca；plugin-list/import/enable/disable/uninstall/config；model-config、model-status、model-catalog；
 qq-detect/install/start/stop/status/connect/login-view/logout；qq-save-adapter、
 qq-start-adapter、qq-stop-adapter；message-list。
 
@@ -48,6 +48,15 @@ qq-start-adapter、qq-stop-adapter；message-list。
   保存并启用成功后，自动准备AI回复插件、授予精确模型权限并配置 `auto_reply=true`，
   停止固定回复实例。普通文本交给AI，`/remind`等其他命令仍交给相应插件；外部模型调用失败
   保留失败诊断，不重复调用模型或额外发送固定回复来掩盖失败。
+* model-status 输入可选 `{include_balance: boolean}`，使用本机登记的模型 UUID 通过
+  Control 读取权威配置，兼容只登记 UUID 的旧版。返回 `configuration`（`alias`、
+  `endpoint`、`model`、`secret_configured`）或 `null`，以及 `account_balance`
+  金额列表（不可读时为空）。产品层只转发已授权的脱敏字段，查询余额复用 Model 服务中的密钥。
+  读取配置遇到 Control 故障时沿用其稳定错误码，尚无已登记模型或控制端返回 NOT_FOUND 时返回空配置。
+* model-catalog 输入 `{base_url, api_key?}`，返回 `{model_ids}`。填写新密钥时由本机原生后端
+  对该地址发起只读目录请求。省略密钥时只允许与当前保存端点匹配的请求，由 Model 服务使用原密钥。
+  目录需使用 HTTPS 或本机回环 HTTP。缺少凭据返回 `model_catalog_key_required`，
+  上游拒绝或不可用返回 `model_catalog_unavailable`。目录读取不修改保存状态。
 * qq-save-adapter 输入 `{account_id,ws_url,token}` 保存外部 OneBot 配置。QQ 号是账号键，
   URL 不含内嵌凭据、查询或片段。新增须填令牌，编辑同一个外部账号可留空保留原值。
   更新配置先停止本账号适配器，保存后保持断开。令牌单独保存在账号私有文件。

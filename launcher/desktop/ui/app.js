@@ -15,19 +15,15 @@ const personaFields=[
 const modelPresets = [
   {
     id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1',
-    models: ['gpt-6-luna', 'gpt-6.1-terra'],
   },
   {
     id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com',
-    models: ['deepseek-flash', 'deepseek-v4-pro'],
   },
   {
     id: 'gemini', label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    models: ['gemini-3.8-flash', 'gemini-4-hydrogen'],
   },
   {
     id: 'qwen', label: '阿里云百炼（北京）', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    models: ['qwen-plus', 'qwen4-max'],
   },
 ];
 const qqAuto={attemptedAccount:null,pending:false,suspended:false,pauseReason:'自动接入已暂停，等待退出完成及新的登录状态。',logoutPending:false,awaitingReset:false,blockedAccount:null,expectedAccount:null,error:null};
@@ -487,12 +483,54 @@ function renderPlugins() {
   }
   return html+'<div class="note">导入同一插件的新版本会保留旧安装记录。实际执行状态以服务端观察为准；“期望运行”不代表插件已成功启动。</div>';
 }
+function savedModelBaseUrl(endpoint) {
+  return endpoint.replace(/\/+$/, '').replace(/\/chat\/completions$/, '');
+}
+
+function savedModelProvider(configuration) {
+  const url = savedModelBaseUrl(configuration.endpoint);
+  return modelPresets.find(preset => preset.baseUrl === url ||
+    (preset.id === 'deepseek' && url === 'https://api.deepseek.com/v1'));
+}
+
+function renderModelBindings(data, includeBalance) {
+  const configuration = data.configuration;
+  if (!configuration) return '<p>尚未绑定模型。</p>';
+  const provider = savedModelProvider(configuration);
+  const providerLabel = provider && configuration.alias !== provider.id
+    ? `${provider.label} · ${configuration.alias}` : provider?.label ?? configuration.alias;
+  const endpoint = esc(configuration.endpoint).replace(/([^/])\/(?=[^/])/g, '$1<wbr>/');
+  const balances = data.account_balance ?? [];
+  let balance = '当前服务商暂不支持在应用内查询。';
+  if (!configuration.secret_configured) {
+    balance = '保存 API Key 后可查看余额状态。';
+  } else if (provider?.id === 'deepseek') {
+    balance = balances.length
+      ? balances.map(({ currency, amount }) => `<strong>${esc(amount)} ${esc(currency)}</strong>`).join('<br>')
+      : includeBalance ? '暂时无法读取余额。' : '通过顶部刷新查询余额。';
+  } else if (provider) {
+    balance = `<button class="model-billing-link" type="button" data-open="billing-${provider.id}">查看服务商账单 ↗</button>`;
+  }
+  return `<ul class="model-binding-list"><li class="model-binding">
+    <div><h3>${esc(configuration.model)}</h3><p>${esc(providerLabel)}</p></div>
+    <dl class="model-binding-details">
+      <div><dt>接口地址</dt><dd><code>${endpoint}</code></dd></div>
+      <div><dt>API Key</dt><dd>${configuration.secret_configured ? '已保存' : '未保存'}</dd></div>
+      <div><dt>账户余额</dt><dd>${balance}</dd></div>
+    </dl>
+  </li></ul>`;
+}
+
 function renderModels() {
   const providers = [...modelPresets, { id: 'custom', label: '通用配置' }];
   return `<header class="page-heading"><div>
       <h1>模型服务</h1>
       <p class="subtitle">为机器人的 AI 回复配置模型。</p>
     </div></header>
+    <section class="card model-bindings" aria-labelledby="model-bindings-title">
+      <h2 id="model-bindings-title">已绑定的模型</h2>
+      <div id="model-binding-results" aria-live="polite"></div>
+    </section>
     <form id="model-form" autocomplete="off">
       <fieldset id="model-form-fields" class="model-fieldset" aria-label="模型配置" ${model.busy ? 'disabled' : ''}>
         <div class="card">
@@ -506,76 +544,122 @@ function renderModels() {
             </div>
           </fieldset>
         </div>
-        <div class="model-config-layout">
-          <section class="card" aria-labelledby="model-config-title">
-            <h2 id="model-config-title">连接配置</h2>
-            <fieldset id="model-preset-fields" class="model-fieldset" aria-label="预设模型">
-              <label class="field">模型
-                <span class="model-choice"><select id="model-preset-choice"></select></span>
-              </label>
-              <label class="field" id="model-manual-label" hidden>模型 ID
-                <input id="model-manual-id" placeholder="服务商提供的模型 ID" spellcheck="false" maxlength="128" required disabled>
-              </label>
-            </fieldset>
-            <fieldset id="model-custom-fields" class="model-fieldset" aria-label="通用配置" hidden disabled>
-              <label class="field">显示名称
-                <input name="name" placeholder="my-chat-model" spellcheck="false" required maxlength="100">
-                <small>以小写字母或数字开头，可使用小写字母、数字、点、下划线和连字符。</small>
-              </label>
-              <label class="field">接口地址
-                <input name="base_url" type="url" placeholder="https://api.example.com/v1" spellcheck="false" required>
-                <small>填写 OpenAI Chat Completions 兼容的基础地址或完整端点。</small>
-              </label>
-              <label class="field">模型 ID
-                <input name="model" placeholder="服务商提供的模型 ID" spellcheck="false" maxlength="128" required>
-              </label>
-            </fieldset>
-            <div class="field">
-              <label for="model-api-key">API Key</label>
-              <input id="model-api-key" name="api_key" type="password" autocomplete="off" required aria-describedby="model-key-hint">
-              <small id="model-key-hint"></small>
-            </div>
-            <button class="button primary" type="submit">保存模型配置</button>
-          </section>
-          <aside class="card model-config-info" aria-label="模型连接说明">
-            <div id="model-preset-endpoint">
-              <h3>接口地址</h3>
-              <p><code id="model-endpoint-value"></code></p>
-            </div>
-            <div>
-              <h3>保存后</h3>
-              <p>密钥在本机加密保存。保存成功后启用 AI 回复，实际调用在机器人回复时发生。</p>
-            </div>
-            <button class="button" type="button" data-open="panel">在业务面板管理模型 ↗</button>
-          </aside>
-        </div>
+        <section class="card model-connection" aria-labelledby="model-config-title">
+          <h2 id="model-config-title">连接配置</h2>
+          <fieldset id="model-custom-fields" class="model-fieldset" aria-label="通用配置" hidden disabled>
+            <label class="field">显示名称
+              <input name="name" placeholder="my-chat-model" spellcheck="false" required maxlength="100">
+              <small>以小写字母或数字开头，可使用小写字母、数字、点、下划线和连字符。</small>
+            </label>
+            <label class="field">接口地址
+              <input name="base_url" type="url" placeholder="https://api.example.com/v1" spellcheck="false" required>
+              <small>填写 OpenAI Chat Completions 兼容的基础地址或完整端点。</small>
+            </label>
+          </fieldset>
+          <div id="model-preset-endpoint" class="field">
+            <span>预设接口地址</span>
+            <code id="model-endpoint-value"></code>
+          </div>
+          <div class="field">
+            <label for="model-api-key">API Key</label>
+            <input id="model-api-key" name="api_key" type="password" autocomplete="off" required aria-describedby="model-key-hint">
+            <small id="model-key-hint"></small>
+          </div>
+          <label class="field">模型
+            <span class="model-choice"><select id="model-preset-choice" aria-describedby="model-catalog-status"></select></span>
+            <small id="model-catalog-status" aria-live="polite"></small>
+          </label>
+          <label class="field" id="model-manual-label">模型 ID
+            <input id="model-manual-id" name="model" placeholder="服务商提供的模型 ID" spellcheck="false" maxlength="128" required>
+          </label>
+          <button class="button primary" type="submit">保存模型配置</button>
+          <p class="model-save-note">密钥在本机加密保存，保存成功后启用 AI 回复。</p>
+        </section>
       </fieldset>
     </form>`;
 }
 
 function wireModelForm(form) {
   const fields = form.elements;
-  const presetFields = $('#model-preset-fields');
   const customFields = $('#model-custom-fields');
   const choice = $('#model-preset-choice');
   const manualId = $('#model-manual-id');
+  const catalogStatus = $('#model-catalog-status');
+  const bindings = $('#model-binding-results');
   let preset;
+  let customModel = '';
+  let edited = false;
+  let boundConfiguration = null;
+  let catalogRequest = 0;
+  let catalogTimer;
+  const baseUrl = () => preset?.baseUrl ?? fields.base_url.value.trim();
+  const selectedModel = () => choice.value || manualId.value;
 
   function updateModelChoice() {
-    const manual = Boolean(preset) && choice.value === '';
+    const manual = choice.value === '';
     $('#model-manual-label').hidden = !manual;
     manualId.disabled = !manual;
+  }
+
+  function showModelChoices(ids, selected) {
+    choice.replaceChildren(...ids.map(id => new Option(id, id)), new Option('手动输入模型 ID', ''));
+    if (selected && !ids.includes(selected)) {
+      choice.value = '';
+      manualId.value = selected;
+    } else {
+      choice.value = selected || ids[0] || '';
+      manualId.value = '';
+    }
+    updateModelChoice();
+  }
+
+  function cancelCatalog() {
+    clearTimeout(catalogTimer);
+    return ++catalogRequest;
+  }
+
+  function loadCatalog({ delay = 0 } = {}) {
+    const request = cancelCatalog();
+    const endpoint = baseUrl();
+    const useSavedKey = boundConfiguration?.secret_configured &&
+      savedModelBaseUrl(boundConfiguration.endpoint) === savedModelBaseUrl(endpoint);
+    showModelChoices([], selectedModel() || (useSavedKey ? boundConfiguration.model : ''));
+    if (!endpoint || (!preset && !fields.base_url.validity.valid)) {
+      catalogStatus.textContent = '填写接口地址后自动加载模型。';
+      return;
+    }
+    if (!fields.api_key.value.trim() && !useSavedKey) {
+      catalogStatus.textContent = '填写 API Key 后自动加载模型。';
+      return;
+    }
+    catalogStatus.textContent = '正在加载可用模型…';
+    catalogTimer = setTimeout(async () => {
+      if (!form.isConnected || request !== catalogRequest) return;
+      const payload = { base_url: endpoint };
+      const key = fields.api_key.value.trim();
+      if (key) payload.api_key = key;
+      let ids;
+      try {
+        const result = await invokeNative('product_action', { action: 'model-catalog', payload });
+        if (result.ok) ids = result.data.model_ids;
+      } catch {
+        // A native or provider failure leaves the manual ID available.
+      }
+      if (!form.isConnected || request !== catalogRequest) return;
+      if (Array.isArray(ids)) {
+        showModelChoices(ids, selectedModel());
+        catalogStatus.textContent = ids.length ? '' : '服务商未返回可用模型，可手动输入模型 ID。';
+      } else {
+        catalogStatus.textContent = '无法读取可用模型，可检查密钥或手动输入模型 ID。';
+      }
+    }, delay);
   }
 
   function updateProvider() {
     preset = modelPresets.find(({ id }) => id === fields.model_provider.value);
     const isPreset = Boolean(preset);
-    presetFields.hidden = presetFields.disabled = !isPreset;
     customFields.hidden = customFields.disabled = isPreset;
-    choice.replaceChildren(...(preset?.models ?? []).map(id => new Option(id, id)),
-      new Option('手动输入模型 ID', ''));
-    manualId.value = '';
-    updateModelChoice();
+    showModelChoices([], isPreset ? '' : customModel);
     $('#model-preset-endpoint').hidden = !isPreset;
     $('#model-endpoint-value').textContent = preset?.baseUrl ?? '';
     $('#model-key-hint').textContent = isPreset
@@ -583,26 +667,82 @@ function wireModelForm(form) {
       : '填写接口地址所属服务提供的 API Key。提交后清空。';
   }
 
+  function fillSavedConfiguration(configuration) {
+    const provider = savedModelProvider(configuration);
+    const baseUrl = savedModelBaseUrl(configuration.endpoint);
+    const presetId = provider && provider.id === configuration.alias && provider.baseUrl === baseUrl
+      ? provider.id : 'custom';
+    fields.model_provider.value = presetId;
+    updateProvider();
+    if (presetId === 'custom') {
+      fields.name.value = configuration.alias;
+      fields.base_url.value = configuration.endpoint;
+    }
+    showModelChoices([], configuration.model);
+  }
+
+  async function readSavedConfiguration({ includeBalance = true, fillForm = false } = {}) {
+    bindings.textContent = '正在读取已绑定的模型…';
+    try {
+      const result = await invokeNative('product_action', {
+        action: 'model-status', payload: { include_balance: includeBalance },
+      });
+      if (!form.isConnected) return;
+      if (!result.ok) {
+        bindings.textContent = `无法读取已绑定的模型（${result.code}）。`;
+        return;
+      }
+      boundConfiguration = result.data.configuration ?? null;
+      bindings.innerHTML = renderModelBindings(result.data, includeBalance);
+      if (model.busy) bindings.querySelectorAll('[data-open]').forEach(button => { button.disabled = true; });
+      if (fillForm && !edited && result.data.configuration) {
+        fillSavedConfiguration(result.data.configuration);
+      }
+      if (!fields.api_key.value) loadCatalog();
+    } catch {
+      if (form.isConnected) bindings.textContent = '无法读取已绑定的模型，请重试。';
+    }
+  }
+
   updateProvider();
+  loadCatalog();
+  model.refreshModelBindings = () => readSavedConfiguration({ fillForm: true });
+  readSavedConfiguration({ fillForm: true });
+  form.addEventListener('input', (event) => {
+    edited = true;
+    if (event.target === fields.api_key || event.target === fields.base_url) {
+      if (event.target === fields.base_url) {
+        fields.api_key.value = '';
+        showModelChoices([], '');
+      }
+      loadCatalog({ delay: 450 });
+    }
+  });
   choice.addEventListener('change', updateModelChoice);
   form.addEventListener('change', (event) => {
+    edited = true;
     if (event.target.name === 'model_provider') {
+      if (!preset) customModel = selectedModel();
       fields.api_key.value = '';
       updateProvider();
+      loadCatalog();
     }
   });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (model.busy) return;
+    edited = true;
     const payload = {
       name: preset?.id ?? fields.name.value,
-      base_url: preset?.baseUrl ?? fields.base_url.value,
-      model: preset ? choice.value || manualId.value : fields.model.value,
-      api_key: fields.api_key.value,
+      base_url: baseUrl(),
+      model: selectedModel(),
+      api_key: fields.api_key.value.trim(),
     };
+    cancelCatalog();
     fields.api_key.value = '';
     const result = await act('model-config', payload, { quiet: true });
     if (result?.ok) feedback('模型配置已保存，回复模式切换结果请查看 QQ 接入页。');
+    if (form.isConnected) await readSavedConfiguration({ includeBalance: result?.ok === true });
   });
 }
 function renderDiagnostics() {
@@ -619,6 +759,7 @@ function renderBackup() {
 function renderPage() {
   // Status refreshes leave the active model form in place so users can keep editing.
   if (model.page === 'models' && $('#model-form')) return;
+  model.refreshModelBindings = null;
   $('#breadcrumb').textContent=names[model.page];
   document.querySelectorAll('.nav').forEach((item)=>{item.classList.toggle('active',item.dataset.page===model.page);item.setAttribute('aria-current',item.dataset.page===model.page?'page':'false');});
   const renderer={overview:renderOverview,qq:renderQQ,messages:renderMessages,personas:renderPersonas,plugins:renderPlugins,models:renderModels,diagnostics:renderDiagnostics,backup:renderBackup}[model.page];
@@ -723,7 +864,13 @@ document.addEventListener('click',async(event)=>{
   if(target.dataset.config){const id=target.dataset.config;showModal('插件配置','<p class="dialog-note">填写插件支持的键值配置。值必须是字符串；服务返回实际应用状态。</p><form id="config-form"><label class="field">配置（JSON 对象）<textarea id="config-values" spellcheck="false">{\n  \n}</textarea></label><button class="button primary" type="submit">保存配置</button></form>');$('#config-form').onsubmit=async(event)=>{event.preventDefault();let values;try{values=JSON.parse($('#config-values').value);if(!values||Array.isArray(values)||typeof values!=='object'||Object.values(values).some((value)=>typeof value!=='string'))throw new Error();}catch{feedback('配置必须是字符串键值组成的 JSON 对象。','config_invalid',true);return;}hideModal();const result=await act('plugin-config',{id,values});if(result?.ok){feedback('配置已保存',result.data.plugin?.apply_state||result.data.apply_state||'请查看插件实际应用状态');await navigate('plugins');}};return;}
   if(target.dataset.action){await handleAction(target.dataset.action,target.dataset.account?{account_id:target.dataset.account}:{});}
 });
-$('#refresh').onclick=async()=>{await refresh();if(model.page==='messages')await readMessages();if(model.page==='personas')await personaAction('persona-list');};
+$('#refresh').onclick=async()=>{
+  const page = model.page;
+  await refresh();
+  if (page === 'models' && model.page === page) await model.refreshModelBindings?.();
+  if (model.page === 'messages') await readMessages();
+  if (model.page === 'personas') await personaAction('persona-list');
+};
 $('#open-panel').onclick=()=>invokeNative('open_destination',{destination:'panel'}).then((result)=>{if(!result.ok)feedback(result.message,result.code,true);}).catch((error)=>feedback('无法打开业务面板',String(error),true));
 $('#modal-close').onclick=hideModal;
 $('#modal').addEventListener('cancel',()=>{$('#modal-body').replaceChildren();});

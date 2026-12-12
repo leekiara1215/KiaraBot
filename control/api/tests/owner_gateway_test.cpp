@@ -1771,6 +1771,14 @@ struct FakeModel final : target::ModelManagementPort {
     google::protobuf::Timestamp observed;
     observed.set_seconds(1'800'000'000);
     *response.mutable_observed_at() = observed;
+    if (request.include_balance()) {
+      auto* amount = response.add_account_balance();
+      amount->set_currency("CNY");
+      amount->set_amount("0.00");
+    }
+    if (request.include_models()) {
+      response.mutable_provider_catalog()->add_model_ids("provider-catalog-fixture");
+    }
     return response;
   }
   target::OwnerOutcome<wire::ModelGetCallStatusResponse>
@@ -1930,6 +1938,30 @@ void model_management_surface() {
           "configuration reports presence only");
   require(configured->body.find("secret") == configured->body.find("secret_configured"),
           "configuration never contains the secret value");
+  require(!model.configuration_request.include_balance() &&
+              configured->body.find("account_balance") == std::string::npos,
+          "configuration does not query or return balance by default");
+  auto with_balance =
+      gateway.handle(request("GET", model_path("/configuration") + "&include_balance=true"));
+  require(
+      with_balance && with_balance->status == 200 &&
+          with_balance->body.find(R"("account_balance":[{"amount":"0.00","currency":"CNY"}])") !=
+              std::string::npos &&
+          model.configuration_request.include_balance() &&
+          delegation.permission == wire::PERMISSION_MODEL_MANAGE && delegation.scope_resources == 1,
+      "balance is explicitly requested under the same exact model permission");
+  auto invalid_balance =
+      gateway.handle(request("GET", model_path("/configuration") + "&include_balance=1"));
+  require(invalid_balance && invalid_balance->status == 400, "balance flag requires a boolean");
+  auto with_models =
+      gateway.handle(request("GET", model_path("/configuration") + "&include_models=true"));
+  require(with_models && with_models->status == 200 &&
+              with_models->body.find(
+                  R"("provider_catalog":{"model_ids":["provider-catalog-fixture"]})") !=
+                  std::string::npos &&
+              model.configuration_request.include_models() &&
+              !model.configuration_request.include_balance(),
+          "model catalog is independently opt-in and projected as provider model IDs");
 
   auto status = request("GET", model_path("/calls/call-1"));
   auto call = gateway.handle(status);

@@ -298,6 +298,8 @@
       "RuntimeUpdateActionPolicyResponse": "not_implemented",
       "ModelGetOperationRequest": "not_implemented",
       "ModelGetOperationResponse": "not_implemented",
+      "ModelProviderCatalog": "not_implemented",
+      "ModelBalanceAmount": "not_implemented",
       "ModelGetModelConfigurationRequest": "not_implemented",
       "ModelGetModelConfigurationResponse": "not_implemented",
       "SnapshotInfo": "not_implemented",
@@ -1388,9 +1390,16 @@
       "ModelGetOperationRequest.context": "not_implemented",
       "ModelGetOperationRequest.operation": "not_implemented",
       "ModelGetOperationResponse.operation": "not_implemented",
+      "ModelBalanceAmount.currency": "not_implemented",
+      "ModelProviderCatalog.model_ids": "not_implemented",
+      "ModelBalanceAmount.amount": "not_implemented",
       "ModelGetModelConfigurationRequest.context": "not_implemented",
       "ModelGetModelConfigurationRequest.model_id": "not_implemented",
+      "ModelGetModelConfigurationRequest.include_models": "not_implemented",
+      "ModelGetModelConfigurationRequest.include_balance": "not_implemented",
       "ModelGetModelConfigurationRequest.scope": "not_implemented",
+      "ModelGetModelConfigurationResponse.provider_catalog": "not_implemented",
+      "ModelGetModelConfigurationResponse.account_balance": "not_implemented",
       "ModelGetModelConfigurationResponse.config": "not_implemented",
       "ModelGetModelConfigurationResponse.secret_configured": "not_implemented",
       "ModelGetModelConfigurationResponse.observed_at": "not_implemented",
@@ -4781,14 +4790,35 @@
     "ModelGetOperationResponse.operation": [
       "docs/architecture.md"
     ],
+    "ModelBalanceAmount.currency": [
+      "proto/kiarabot/v1/model.proto"
+    ],
+    "ModelProviderCatalog.model_ids": [
+      "proto/kiarabot/v1/model.proto"
+    ],
+    "ModelBalanceAmount.amount": [
+      "proto/kiarabot/v1/model.proto"
+    ],
     "ModelGetModelConfigurationRequest.context": [
       "docs/architecture.md"
     ],
     "ModelGetModelConfigurationRequest.model_id": [
       "docs/architecture.md"
     ],
+    "ModelGetModelConfigurationRequest.include_models": [
+      "proto/kiarabot/v1/model.proto"
+    ],
+    "ModelGetModelConfigurationRequest.include_balance": [
+      "proto/kiarabot/v1/model.proto"
+    ],
     "ModelGetModelConfigurationRequest.scope": [
       "docs/architecture.md"
+    ],
+    "ModelGetModelConfigurationResponse.provider_catalog": [
+      "proto/kiarabot/v1/model.proto"
+    ],
+    "ModelGetModelConfigurationResponse.account_balance": [
+      "proto/kiarabot/v1/model.proto"
     ],
     "ModelGetModelConfigurationResponse.config": [
       "docs/architecture.md"
@@ -7355,6 +7385,8 @@
           "ModelGetCallStatusResponse": "implemented",
           "ModelGetOperationRequest": "implemented",
           "ModelGetOperationResponse": "implemented",
+          "ModelProviderCatalog": "implemented",
+          "ModelBalanceAmount": "implemented",
           "ModelGetModelConfigurationRequest": "implemented",
           "ModelGetModelConfigurationResponse": "implemented",
           "ModelDisableModelRequest": "implemented",
@@ -7919,9 +7951,16 @@
           "ModelGetOperationRequest.context": "implemented",
           "ModelGetOperationRequest.operation": "implemented",
           "ModelGetOperationResponse.operation": "implemented",
+          "ModelBalanceAmount.currency": "implemented",
+          "ModelProviderCatalog.model_ids": "implemented",
+          "ModelBalanceAmount.amount": "implemented",
           "ModelGetModelConfigurationRequest.context": "implemented",
           "ModelGetModelConfigurationRequest.model_id": "implemented",
+          "ModelGetModelConfigurationRequest.include_models": "implemented",
+          "ModelGetModelConfigurationRequest.include_balance": "implemented",
           "ModelGetModelConfigurationRequest.scope": "implemented",
+          "ModelGetModelConfigurationResponse.provider_catalog": "implemented",
+          "ModelGetModelConfigurationResponse.account_balance": "implemented",
           "ModelGetModelConfigurationResponse.config": "implemented",
           "ModelGetModelConfigurationResponse.secret_configured": "implemented",
           "ModelGetModelConfigurationResponse.observed_at": "implemented",
@@ -11169,6 +11208,15 @@
           "core/tests/architecture/model_gateway_test.cpp",
           "core/tests/platform/model_identity_client_test.cpp"
         ],
+        "proto_messages:ModelProviderCatalog": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "control/api/tests/owner_gateway_test.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
+        "proto_messages:ModelBalanceAmount": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
         "proto_messages:ModelGetModelConfigurationRequest": [
           "core/src/runtime/platform/model_rpc.cpp",
           "core/src/application/target/model_gateway_application.cpp",
@@ -11754,6 +11802,19 @@
           "core/tests/architecture/model_gateway_test.cpp",
           "core/tests/platform/model_identity_client_test.cpp"
         ],
+        "proto_fields:ModelBalanceAmount.currency": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
+        "proto_fields:ModelProviderCatalog.model_ids": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "control/api/tests/owner_gateway_test.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
+        "proto_fields:ModelBalanceAmount.amount": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
         "proto_fields:ModelGetModelConfigurationRequest.context": [
           "core/src/runtime/platform/model_rpc.cpp",
           "core/src/application/target/model_gateway_application.cpp",
@@ -11772,6 +11833,15 @@
           "core/tests/architecture/model_gateway_test.cpp",
           "core/tests/platform/model_identity_client_test.cpp"
         ],
+        "proto_fields:ModelGetModelConfigurationRequest.include_models": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "control/api/tests/owner_gateway_test.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
+        "proto_fields:ModelGetModelConfigurationRequest.include_balance": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
         "proto_fields:ModelGetModelConfigurationRequest.scope": [
           "core/src/runtime/platform/model_rpc.cpp",
           "core/src/application/target/model_gateway_application.cpp",
@@ -11780,6 +11850,15 @@
           "core/tests/architecture/model_gateway_application_test.cpp",
           "core/tests/architecture/model_gateway_test.cpp",
           "core/tests/platform/model_identity_client_test.cpp"
+        ],
+        "proto_fields:ModelGetModelConfigurationResponse.provider_catalog": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "control/api/tests/owner_gateway_test.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
+        ],
+        "proto_fields:ModelGetModelConfigurationResponse.account_balance": [
+          "core/src/runtime/platform/model_rpc.cpp",
+          "core/tests/architecture/model_gateway_application_test.cpp"
         ],
         "proto_fields:ModelGetModelConfigurationResponse.config": [
           "core/src/runtime/platform/model_rpc.cpp",

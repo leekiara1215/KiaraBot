@@ -12,6 +12,8 @@
 namespace kiarabot::core::target {
 namespace {
 
+constexpr std::uint32_t kProviderLookupTimeoutMs = 1500;
+
 Failure fail(ErrorCode code, Recovery recovery = Recovery::Diagnose,
              Acceptance acceptance = Acceptance::NotAccepted) {
   return {code, acceptance, recovery, {}, {}};
@@ -1099,10 +1101,37 @@ ModelGatewayApplication::get_configuration(const ModelConfigurationQuery& query)
     return *rejected;
   }
   const auto& current = std::get<std::optional<ProviderSecretRecord>>(secret);
-  const auto observed_at = stored->observed_at;
   work->rollback();
-  return ModelConfigurationView{*stored, current ? current->secret_version : ResourceVersion{0},
-                                static_cast<bool>(current), observed_at};
+  ModelConfigurationView result{*stored, current ? current->secret_version : ResourceVersion{0},
+                                static_cast<bool>(current), stored->observed_at};
+  const bool lookup_balance =
+      query.include_balance && dependencies_.provider.supports_account_balance(stored->endpoint);
+  if (!current || (!lookup_balance && !query.include_models)) {
+    return result;
+  }
+  auto aad =
+      model_secret_aad(current->model_id, current->secret_version, current->root_key_version);
+  try {
+    auto plaintext = dependencies_.crypto.open(current->sealed_secret, aad, current->nonce);
+    const auto* secret = std::get_if<OwnedSecret>(&plaintext);
+    if (!secret || !*secret) {
+      return result;
+    }
+    const auto budget = [&] {
+      return model_timeout_budget(kProviderLookupTimeoutMs, query.context.deadline, wall_now());
+    };
+    if (const auto timeout_ms = budget(); lookup_balance && timeout_ms > 0) {
+      result.account_balance =
+          dependencies_.provider.account_balance(stored->endpoint, (*secret)->bytes(), timeout_ms);
+    }
+    if (const auto timeout_ms = budget(); query.include_models && timeout_ms > 0) {
+      result.provider_catalog =
+          dependencies_.provider.list_models(stored->endpoint, (*secret)->bytes(), timeout_ms);
+    }
+  } catch (...) {
+    // The optional upstream query must not mask the successfully read configuration.
+  }
+  return result;
 }
 
 Outcome<ModelIntent> ModelGatewayApplication::resolve_call(const ModelResolveCallCommand& command) {

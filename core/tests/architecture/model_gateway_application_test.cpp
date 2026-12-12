@@ -2,6 +2,66 @@
 
 namespace model_application_test {
 
+void configuration_can_read_balance_using_current_secret() {
+  Fixture fixture;
+  fixture.create_model();
+  fixture.take(application_rotate(fixture));
+  int balance_queries = 0;
+  fixture.provider.on_balance = [&](t::SecretView secret, std::uint32_t timeout_ms) {
+    ++balance_queries;
+    const std::vector expected{std::byte{'d'}, std::byte{'e'}, std::byte{'f'}};
+    require(std::ranges::equal(secret, expected));
+    require(timeout_ms > 0 && timeout_ms <= 1500);
+    return std::vector<t::ModelBalanceAmount>{{"CNY", "0.00"}, {"USD", "-0.125"}};
+  };
+  t::ModelConfigurationQuery query{control(), context("configuration-read"), {kModel}};
+  const auto configuration = fixture.take(fixture.application->get_configuration(query));
+  require(configuration.secret_configured && configuration.account_balance.empty() &&
+          fixture.crypto.opens == 0);
+  query.include_balance = true;
+  const auto balance = fixture.take(fixture.application->get_configuration(query));
+  require(balance.secret_version.value == 2 && balance.account_balance.size() == 2 &&
+          balance.account_balance[0].amount == "0.00" &&
+          balance.account_balance[1].amount == "-0.125" && balance_queries == 1);
+  require(fixture.provider.calls == 0 && fixture.store.calls.empty());
+
+  fixture.authorization.deny = true;
+  require(std::holds_alternative<t::Failure>(fixture.application->get_configuration(query)));
+  require(fixture.crypto.opens == 1 && balance_queries == 1);
+  fixture.authorization.deny = false;
+  fixture.provider.on_balance = [](t::SecretView,
+                                   std::uint32_t) -> std::vector<t::ModelBalanceAmount> {
+    throw std::runtime_error("provider unavailable");
+  };
+  const auto unavailable = fixture.take(fixture.application->get_configuration(query));
+  require(unavailable.secret_configured && unavailable.account_balance.empty());
+  fixture.store.secrets.clear();
+  const auto missing = fixture.take(fixture.application->get_configuration(query));
+  require(!missing.secret_configured && missing.account_balance.empty() &&
+          fixture.crypto.opens == 2);
+}
+
+void configuration_can_read_provider_catalog() {
+  Fixture fixture;
+  fixture.create_model();
+  const std::vector<std::string> ids{"available-model"};
+  fixture.provider.on_list_models = [&](t::SecretView secret) {
+    const std::vector expected{std::byte{'a'}, std::byte{'b'}, std::byte{'c'}};
+    require(std::ranges::equal(secret, expected));
+    return ids;
+  };
+  t::ModelConfigurationQuery query{control(), context("catalog-read"), {kModel}};
+  auto configured = fixture.take(fixture.application->get_configuration(query));
+  require(!configured.provider_catalog && fixture.crypto.opens == 0);
+  query.include_models = true;
+  configured = fixture.take(fixture.application->get_configuration(query));
+  require(configured.provider_catalog == ids && configured.account_balance.empty() &&
+          fixture.crypto.opens == 1 && fixture.store.calls.empty());
+  fixture.provider.on_list_models = [](t::SecretView) { return std::vector<std::string>{}; };
+  configured = fixture.take(fixture.application->get_configuration(query));
+  require(configured.provider_catalog && configured.provider_catalog->empty());
+}
+
 void management_and_chat() {
   Fixture fixture;
   fixture.create_model();
@@ -479,6 +539,8 @@ void http_unseal_failure_is_closed() {
 
 int main() {
   try {
+    model_application_test::configuration_can_read_balance_using_current_secret();
+    model_application_test::configuration_can_read_provider_catalog();
     model_application_test::management_and_chat();
     model_application_test::failures_keep_unknown();
     model_application_test::maintenance_and_authorization();

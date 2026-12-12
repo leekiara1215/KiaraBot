@@ -63,6 +63,10 @@
 维护与清理：`host_maintenance_sqlite`/operation journal 按固定锁序与有界批次推进 low-water；P13a 逻辑删除后非秘密内容 30 天可恢复、墓碑/必要审计 180 天、ID 不复用，清理每 60 秒有界执行，未决 receipt/inbox/outbox 不提前清理。
 
 模型 Provider：`infrastructure/include/kiarabot/infrastructure/model_http_provider.hpp` 实现 `ModelProviderPort`，以 libcurl 调 OpenAI-compatible Chat Completions；streaming 由 `model_http_stream_provider.cpp` + `model_sse_parser.cpp` 处理 SSE，`cmake/model-streaming.cmake` 只链接固定锁的 C parser（MIT），禁止上游 client/transport。Provider 失败不自动重试；dispatch 后未知结果保守 `UNKNOWN`/`may_have_billed`。
+余额查询识别 DeepSeek 官方 Chat Completions 地址，独立调用其固定 HTTPS 余额端点。只投影
+CNY/USD 的十进制总额，其他地址或无效响应返回空列表。
+模型目录使用已配置 Chat Completions 端点同源的 `/models`，解析 OpenAI 兼容的
+`data[].id`。查询与余额共用只读传输限制。
 
 密码学与密钥装载：密码 Argon2id13（v1 固定 opslimit=2、memlimit=64MiB）；token 为用途隔离 HMAC-SHA256；收据/模型密钥为 XChaCha20-Poly1305（AAD 绑定 scope/版本/根密钥版本）；委托为 Ed25519 JWT（标准 claims + 封闭 delegation 对象）；证书链按部署根 CA 严格验证。`key_files.hpp` 以 `O_NOFOLLOW|O_CLOEXEC` 打开、fstat 校验 regular/owner/权限后读取，密钥材料只在安全内存。
 

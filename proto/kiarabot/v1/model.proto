@@ -181,6 +181,10 @@ message ModelGetModelConfigurationRequest {
   RequestContext context = 1;
   string model_id = 2;
   ResourceScope scope = 3;
+  // CONTRACT_STATUS: not_implemented - target-only read using the current encrypted credential.
+  bool include_balance = 4;
+  // CONTRACT_STATUS: not_implemented - target-only model catalog query.
+  bool include_models = 5;
 }
 
 // CONTRACT_STATUS: not_implemented - never returns provider credentials or historical secrets.
@@ -191,6 +195,25 @@ message ModelGetModelConfigurationResponse {
   // CONTRACT_STATUS: not_implemented - P11 target current secret version projection; never
   // returns the secret or derived material.
   uint64 secret_version = 4;
+  // CONTRACT_STATUS: not_implemented - target-only balance. Empty when not requested,
+  // unsupported, missing a credential or temporarily unavailable.
+  repeated ModelBalanceAmount account_balance = 5;
+  // CONTRACT_STATUS: not_implemented - target-only catalog, absent when unavailable.
+  ModelProviderCatalog provider_catalog = 6;
+}
+
+// CONTRACT_STATUS: not_implemented - target Model owner only.
+message ModelProviderCatalog {
+  // CONTRACT_STATUS: not_implemented - target-only model IDs advertised by the provider.
+  repeated string model_ids = 1;
+}
+
+// CONTRACT_STATUS: not_implemented - target Model owner only.
+message ModelBalanceAmount {
+  // CONTRACT_STATUS: not_implemented - target-only ISO currency code.
+  string currency = 1;
+  // CONTRACT_STATUS: not_implemented - target-only exact decimal, possibly negative.
+  string amount = 2;
 }
 
 // CONTRACT_STATUS: not_implemented - P11 target declaration, no producer.

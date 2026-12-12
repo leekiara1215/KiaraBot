@@ -28,6 +28,8 @@ const ACTIONS: &[&str] = &[
     "plugin-uninstall",
     "plugin-config",
     "model-config",
+    "model-status",
+    "model-catalog",
     "qq-detect",
     "qq-install",
     "qq-start",
@@ -198,7 +200,11 @@ pub fn run_product(backend: &Backend, action: &str, payload: &Value) -> Value {
             .read_to_end(&mut bytes)
             .map(|_| bytes)
     });
-    let deadline = Duration::from_secs(if action == "qq-install" { 1800 } else { 600 });
+    let deadline = Duration::from_secs(match action {
+        "qq-install" => 1800,
+        "model-catalog" => 15,
+        _ => 600,
+    });
     let started = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -311,6 +317,11 @@ fn safe_loopback_url(raw: &str, https_only: bool) -> Option<String> {
 
 pub fn open_destination(backend: &Backend, destination: &str) -> Value {
     let path_or_url = match destination {
+        "billing-openai" => {
+            "https://platform.openai.com/settings/organization/billing/overview".into()
+        }
+        "billing-gemini" => "https://aistudio.google.com/billing".into(),
+        "billing-qwen" => "https://expenses.console.aliyun.com/".into(),
         "data" | "logs" | "backups" => {
             let path = if destination == "data" {
                 backend.data_dir.clone()

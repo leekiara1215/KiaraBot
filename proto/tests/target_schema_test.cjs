@@ -62,6 +62,13 @@ const modelConfiguration = {model_id: 'model', alias: 'local', provider_kind: 'h
 check('TargetModelGetModelConfigurationResponse', {config: modelConfiguration, secret_configured: false, secret_version: '1', observed_at: '2026-11-01T00:00:00Z'}, true);
 check('TargetModelGetModelConfigurationResponse', {config: modelConfiguration}, false);
 check('TargetModelGetModelConfigurationResponse', {config: {...modelConfiguration, secret: 'forbidden'}, secret_configured: true, secret_version: '1', observed_at: '2026-11-01T00:00:00Z'}, false);
+const modelBalanceResponse = {config: modelConfiguration, secret_configured: true, secret_version: '1', observed_at: '2026-11-01T00:00:00Z'};
+check('TargetModelGetModelConfigurationResponse', {...modelBalanceResponse, account_balance: [{currency: 'CNY', amount: '0.00'}, {currency: 'USD', amount: '-0.125'}]}, true);
+check('TargetModelGetModelConfigurationResponse', {...modelBalanceResponse, account_balance: [{currency: 'CNY', amount: 0}]}, false);
+check('TargetModelGetModelConfigurationResponse', {...modelBalanceResponse, account_balance: [{currency: 'CNY', amount: 'unavailable'}]}, false);
+check('TargetModelGetModelConfigurationResponse', {...modelBalanceResponse, provider_catalog: {model_ids: []}}, true);
+check('TargetModelGetModelConfigurationResponse', {...modelBalanceResponse, provider_catalog: {model_ids: ['model-a', 'model-b']}}, true);
+check('TargetModelGetModelConfigurationResponse', {...modelBalanceResponse, provider_catalog: {model_ids: ['model-a', 'model-a']}}, false);
 check('TargetModelConfiguration', {...modelConfiguration, endpoint: 'https://secret@example.invalid/chat'}, false);
 check('TargetModelConfiguration', {...modelConfiguration, endpoint: 'https://example.invalid/chat?api_key=secret'}, false);
 check('TargetOwnerOperationResponse', {operation}, true);

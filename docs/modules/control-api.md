@@ -146,6 +146,9 @@
   选择器，不派生 child 授权；每资源每次委托，会话绑定 authorization_version。
 - 秘密：bootstrap 明文只进 sink 文件；模型/Provider 密钥只写不读；日志/审计投影不含 token、
   proof、cursor 原文、凭据、消息正文或模型正文；错误只回稳定码。
+- 模型配置读取沿用精确模型范围的 `model.manage` 授权。可选 `include_balance=true`
+  和 `include_models=true` 由 Model owner 处理。Control 转发币种与金额或已配置服务商
+  声明的模型 ID。查询不可用时仍返回配置。
 - 边界：64 连接、1MiB body、8KiB header、≤64 请求头、64 WS socket、5s 首帧、64KiB 首帧/单帧、
   JSON 深度 8、WS 队列 128 帧/1MiB；无通用 REST 令牌桶，登录限流由 Identity 执行（30 次/用户名/
   分钟）；目标传输不实现 CORS，生产要求同源反代。
