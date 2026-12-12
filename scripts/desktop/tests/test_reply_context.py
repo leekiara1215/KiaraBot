@@ -88,6 +88,17 @@ def test_silent_incoming_message_is_replayed_only_as_user_context(account, tmp_p
     assert len(worker.handle(request(account, conversation='54321'))['messages']) == 1
 
 
+def test_combined_turn_keeps_facts_from_individual_messages(account, tmp_path):
+    worker = module.ReplyContext(SimpleNamespace(data_dir=tmp_path))
+    incoming = ['请以后叫我小林。', '另外帮我想个周末计划。']
+    worker.handle(request(account, operation='commit', event_id='round',
+                          persona='default/1', prompt='\n'.join(incoming),
+                          incoming=incoming, answer='好的。'))
+    messages = worker.handle(request(account))['messages']
+    assert messages[1]['text'] == '\n'.join(incoming)
+    assert '称呼：小林' in messages[-1]['text']
+
+
 def test_private_socket_returns_scoped_context(account, tmp_path):
     layout = SimpleNamespace(data_dir=tmp_path)
     async def receive():

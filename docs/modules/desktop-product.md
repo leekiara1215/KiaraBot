@@ -50,6 +50,7 @@ qq-start-adapter、qq-stop-adapter；message-list。
   保存并启用成功后，自动准备AI回复插件、授予精确模型权限并配置 `auto_reply=true`，
   停止固定回复实例。AI 插件按消息内容判断是否自动回应，`/remind` 等其他命令仍交给相应插件；外部模型调用失败
   保留失败诊断，不重复调用模型或额外发送固定回复来掩盖失败。
+  AI 回复实例经 SDK 使用实例级 `task.schedule/task.read` 进行按轮唤醒，普通来信在首条正式回复提交前可合并重写。
 * model-status 输入可选 `{include_balance: boolean}`，使用本机登记的模型 UUID 通过
   Control 读取权威配置，兼容只登记 UUID 的旧版。返回 `configuration`（`alias`、
   `endpoint`、`model`、`secret_configured`）或 `null`，以及 `account_balance`

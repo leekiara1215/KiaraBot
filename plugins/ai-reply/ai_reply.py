@@ -1,17 +1,15 @@
 """SDK-only example. An uncertain model call needs manual recovery, never replay."""
-import hashlib
-import json
 import re
-from asyncio import sleep
-from datetime import datetime, timedelta, timezone
+import uuid
 
 from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common
 from kiarabot_sdk import Plugin, PluginError
-from kiarabot_sdk import desktop_context, reply_pacing
+from kiarabot_sdk import desktop_context
+
+from reply_rounds import ReplyRounds, fingerprint
 
 REPLY_PART_LENGTH = 1000
 MAX_REPLY_PARTS = 3
-REPLY_PLAN_PREFIX = b'\0parts:'
 NO_REPLY = '[[KIARABOT_NO_REPLY]]'
 ACKNOWLEDGEMENTS = frozenset({
     '嗯', '嗯嗯', '哦', '噢', '哦哦', '好', '好的', '好哒', '是的', '对', '对的',
@@ -19,7 +17,9 @@ ACKNOWLEDGEMENTS = frozenset({
 })
 CODE_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 REPLY_FORMAT = ('用简短自然的聊天语气回答。通常一条就够了；有多个独立要点时，'
-                '用空行分隔成最多三条可独立发送的消息。直接输出消息正文。')
+                '用空行分隔成最多三条可独立发送的消息。直接输出消息正文。'
+                '把连续来信作为一轮理解。同一件事的补充合起来答，有不同的请求时分别回答。'
+                '留意对方最后补充或更正的信息。')
 AUTO_REPLY_RULE = ('只在回应能推动对话时回复，例如对方在提问、提出请求、表达需要回应的感受，'
                    '或明确希望你接话。简短附和、表情及已经结束的话题可以保持安静。'
                    f'如果不需要回复，只输出 {NO_REPLY}。')
@@ -68,35 +68,6 @@ def reply_parts(answer):
     return tuple(long_reply_parts(answer))
 
 
-def read_reply_plan(saved):
-    if saved.startswith(REPLY_PLAN_PREFIX):
-        persona, parts = json.loads(saved[len(REPLY_PLAN_PREFIX):])
-        return persona, parts, '\n\n'.join(parts)
-    # Retrying an older event must keep the text and boundaries of existing Action keys.
-    persona, answer = (json.loads(saved[5:]) if saved.startswith(b'\0ctx:')
-                       else (None, saved.decode()))
-    return persona, tuple(long_reply_parts(answer)), answer
-
-
-async def existing_part(context, key):
-    try:
-        return await context.query_action(idempotency_key=key)
-    except PluginError as error:
-        if error.code != common.NOT_FOUND:
-            raise
-        return None
-
-
-async def confirm_part(context, result, key, deadline):
-    until = min(deadline, datetime.now(timezone.utc) + timedelta(seconds=15))
-    while result.status == actions.ACCEPTED:
-        if datetime.now(timezone.utc) >= until:
-            raise PluginError(common.TIMEOUT, True)
-        await sleep(1)
-        result = await context.query_action(idempotency_key=key)
-    return result.status == actions.SUCCEEDED
-
-
 class AiReply(Plugin):
     def __init__(self):
         self.model = 'default'
@@ -104,6 +75,10 @@ class AiReply(Plugin):
         self.self_user_id = ''
         self.self_user_ids = frozenset()
         self.context_endpoint = ''
+        self.rounds = ReplyRounds(self.draft, self.submit_part, self.commit, lambda: self.auto_reply)
+
+    async def on_stop(self, reason):
+        await self.rounds.stop()
 
     async def on_config(self, config, context):
         endpoint = (config.values['desktop_context'] if 'desktop_context' in config.values
@@ -134,6 +109,9 @@ class AiReply(Plugin):
         self.context_endpoint = endpoint
 
     async def on_event(self, event, context):
+        if event.HasField('timer_triggered'):
+            await self.rounds.timer(event, context)
+            return
         if not event.HasField('message_received'):
             return
         message = event.message_received
@@ -148,6 +126,7 @@ class AiReply(Plugin):
             return
         command = text.split(maxsplit=1)
         explicit = command[0] == '/ai'
+        acknowledgement = False
         if explicit:
             if len(command) != 2:
                 return
@@ -156,58 +135,44 @@ class AiReply(Plugin):
             # Leave other plugins' slash commands alone, including reminder management.
             return
         else:
-            acknowledgement = text.strip('。.!！,，…~～ \t\n').casefold()
-            if acknowledgement in ACKNOWLEDGEMENTS or not any(char.isalnum() for char in text):
+            if not any(char.isalnum() for char in text):
                 return
+            acknowledgement = text.strip('。.!！,，…~～ \t\n').casefold() in ACKNOWLEDGEMENTS
             prompt = text
-        key = 'ai-' + hashlib.sha256(event.event_id.encode()).hexdigest()
+        await self.rounds.receive(event, context, prompt, explicit, acknowledgement=acknowledgement)
+
+    async def draft(self, context, event, round_):
+        prompt = '\n'.join(round_['messages'])
         endpoint = self.context_endpoint
-        try:
-            saved = await context.storage_get(key)
-        except PluginError as error:
-            if error.code != common.NOT_FOUND:
-                raise
-            prepared = (await desktop_context.exchange(endpoint, event, 'prepare', prompt=prompt)
-                        if endpoint else None)
-            instructions = REPLY_FORMAT
-            if not explicit:
-                instructions += '\n' + AUTO_REPLY_RULE
-                if message.conversation.type == common.ConversationRef.GROUP:
-                    instructions += '\n这是群聊，请让其他成员之间的对话自然进行。'
-            # Keep one system message so the persona and routing instructions work across providers.
-            messages = prepared['messages'] if prepared else []
-            if messages:
-                system = {'role': 'system', 'text': messages[0]['text'] + '\n\n' + instructions}
-                messages = [system, *messages[1:]]
-            else:
-                messages = [{'role': 'system', 'text': instructions}]
-            messages.append({'role': 'user', 'text': prompt})
-            await context.storage_set(key, b'', key + '-start')
-            response = await context.model_chat(self.model, messages, timeout=30)
-            answer = response.text.strip()
-            if not answer:
-                return
-            parts = () if not explicit and answer == NO_REPLY else reply_parts(answer)
-            persona = prepared['persona'] if prepared else None
-            saved = REPLY_PLAN_PREFIX + json.dumps([persona, parts], ensure_ascii=False).encode()
-            await context.storage_set(key, saved, key + '-answer')
-        if not saved:
-            return  # Prior request is ambiguous; do not bill the model twice.
-        persona, parts, answer = read_reply_plan(saved)
-        deadline = event.occurred_at.ToDatetime(tzinfo=timezone.utc) + timedelta(minutes=5)
-        for index, part in enumerate(parts):
-            identifier = key if index == 0 else f'{key}-{index + 1}'
-            action_key = identifier + '-reply'
-            result = await existing_part(context, action_key) if len(parts) > 1 else None
-            if result is None:
-                if not await reply_pacing.wait_for_reply(part, deadline, first=index == 0):
-                    return
-                result = await self.submit_part(context, event, identifier, action_key, deadline, part)
-            if index + 1 < len(parts) and not await confirm_part(context, result, action_key, deadline):
-                return
-        if endpoint and persona:
-            await desktop_context.exchange(endpoint, event, 'commit', prompt=prompt,
-                                           persona=persona, answer=answer)
+        prepared = (await desktop_context.exchange(endpoint, event, 'prepare', prompt=prompt)
+                    if endpoint else None)
+        instructions = REPLY_FORMAT
+        if not round_['explicit']:
+            instructions += '\n' + AUTO_REPLY_RULE
+            if event.message_received.conversation.type == common.ConversationRef.GROUP:
+                instructions += '\n这是群聊，请让其他成员之间的对话自然进行。'
+        if round_['acks']:
+            instructions += '\n你在本轮已经接话：' + ' '.join(round_['acks'])
+            instructions += '直接回应后来收齐的内容，避免重复接话。'
+        messages = prepared['messages'] if prepared else []
+        system = {'role': 'system', 'text': messages[0]['text'] + '\n\n' + instructions
+                  if messages else instructions}
+        messages = [system, *messages[1:], {'role': 'user', 'text': prompt}]
+        call_id = str(uuid.UUID(hex=fingerprint(f"{round_['id']}-{round_['revision']}"), version=4))
+        response = await context.model_chat(self.model, messages, timeout=30, logical_call_id=call_id)
+        answer = response.text.strip()
+        parts = () if not round_['explicit'] and answer == NO_REPLY else reply_parts(answer)
+        return {'persona': prepared['persona'] if prepared else None,
+                'parts': [part.encode()[:6000].decode(errors='ignore') for part in parts]}
+
+    async def commit(self, context, event, round_):
+        plan = round_['draft']
+        if self.context_endpoint and plan and plan['persona']:
+            await desktop_context.exchange(self.context_endpoint, event, 'commit',
+                                           prompt='\n'.join(round_['messages']),
+                                           persona=plan['persona'],
+                                           answer='\n\n'.join(round_['acks'] + round_['sent']),
+                                           incoming=round_['messages'])
 
     @staticmethod
     async def submit_part(context, event, identifier, action_key, deadline, part):

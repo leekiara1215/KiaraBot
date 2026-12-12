@@ -1,6 +1,9 @@
 """Use real protocol messages with only the Plugin SDK context substituted."""
 import asyncio
-import hashlib
+import json
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -8,24 +11,30 @@ from kiarabot.v1 import actions_pb2 as actions, common_pb2 as common, events_pb2
 from kiarabot_sdk import PluginError, reply_pacing
 
 from ai_reply import NO_REPLY, create_plugin, reply_parts
+from reply_rounds import scope_key
 
 
 class Context:
     def __init__(self, error=None):
         self.storage = {}
         self.calls = []
+        self.call_ids = []
         self.actions = []
         self.error = error
+        self.tasks = {}
+        self.now = time.time()
+        self.config = None
 
     async def storage_get(self, key):
         if key not in self.storage:
             raise PluginError(common.NOT_FOUND)
         return self.storage[key]
 
-    async def storage_set(self, key, value, idempotency_key):
+    async def storage_set(self, key, value, idempotency_key, **kwargs):
         self.storage[key] = value
 
-    async def model_chat(self, model, messages, timeout):
+    async def model_chat(self, model, messages, timeout, **kwargs):
+        self.call_ids.append(kwargs['logical_call_id'])
         self.calls.append((model, messages, timeout))
         if self.error:
             raise self.error
@@ -33,10 +42,53 @@ class Context:
 
     async def submit_action(self, action):
         self.actions.append(action)
+        return SimpleNamespace(status=actions.SUCCEEDED)
+
+    async def query_action(self, *, idempotency_key):
+        if any(action.idempotency_key == idempotency_key for action in self.actions):
+            return SimpleNamespace(status=actions.SUCCEEDED)
+        raise PluginError(common.NOT_FOUND)
+
+    async def task_create(self, task_id, target, payload, key, *, run_at):
+        existing = self.tasks.setdefault(task_id, (target, payload, key, run_at))
+        assert existing == (target, payload, key, run_at)
+
+    def state(self, message):
+        return json.loads(self.storage[scope_key(message)])
+
+    async def tick(self, plugin, message, wait=True):
+        wake = self.state(message)['wake']
+        self.now = max(self.now, wake['at'])
+        trigger = events.EventEnvelope()
+        trigger.timer_triggered.task_id = wake['id']
+        trigger.timer_triggered.payload = scope_key(message).encode()
+        await plugin.on_event(trigger, self)
+        if wait:
+            await asyncio.gather(*plugin.rounds.workers.values())
+
+    async def drain(self, plugin, message):
+        for _ in range(100):
+            if not self.state(message)['rounds']:
+                return
+            await self.tick(plugin, message)
+        raise AssertionError('Reply round did not finish')
 
 
-def event(text='/ai question'):
-    result = events.EventEnvelope(event_id='same-event', trace_id='test-trace')
+def run_round(plugin, context, message, *, duplicate=False):
+    plugin.rounds.clock = lambda: context.now
+
+    async def run():
+        await plugin.on_event(message, context)
+        await context.drain(plugin, message)
+        if duplicate:
+            await plugin.on_event(message, context)
+            assert not context.state(message)['rounds']
+
+    asyncio.run(run())
+
+
+def event(text='/ai question', identifier='same-event'):
+    result = events.EventEnvelope(event_id=identifier, trace_id='test-trace')
     result.occurred_at.GetCurrentTime()
     result.source.adapter_id = 'adapter'
     result.source.account_id = 'account'
@@ -58,27 +110,24 @@ def test_configured_model_alias_and_duplicate_event_reuse_saved_answer():
     plugin, context = create_plugin(), Context()
     configure(plugin, 'my-model')
     message = event()
-    asyncio.run(plugin.on_event(message, context))
-    asyncio.run(plugin.on_event(message, context))
+    run_round(plugin, context, message, duplicate=True)
     assert len(context.calls) == 1
+    assert uuid.UUID(context.call_ids[0]).version == 4
     model, messages, timeout = context.calls[0]
     assert (model, timeout) == ('my-model', 30)
     assert messages[0]['role'] == 'system' and NO_REPLY not in messages[0]['text']
     assert messages[-1] == {'role': 'user', 'text': 'question'}
-    assert len(context.actions) == 2
+    assert len(context.actions) == 1
     assert context.actions[0].send_message.message.plain_text == 'local answer'
-    assert context.actions[0].idempotency_key == context.actions[1].idempotency_key
 
 
 def test_unknown_provider_outcome_does_not_repeat_model_call():
     plugin, context = create_plugin(), Context(PluginError(common.TIMEOUT))
     message = event()
-    with pytest.raises(PluginError):
-        asyncio.run(plugin.on_event(message, context))
-    asyncio.run(plugin.on_event(message, context))
+    run_round(plugin, context, message, duplicate=True)
     assert len(context.calls) == 1
     assert context.actions == []
-    assert list(context.storage.values()) == [b'']
+    assert not context.state(message)['rounds']
 
 
 @pytest.mark.parametrize(('text', 'expected_parts', 'first_delay'), [
@@ -95,11 +144,8 @@ def test_reply_sends_separate_actions_with_one_random_delay(monkeypatch, text, e
     async def model_chat(*args, **kwargs):
         return SimpleNamespace(text=text)
 
-    async def sleep(delay):
-        order.append(delay)
-
     async def submit(action):
-        order.append(action.send_message.message.plain_text)
+        order.append((context.now, action.send_message.message.plain_text))
         context.actions.append(action)
         return SimpleNamespace(status=actions.SUCCEEDED)
 
@@ -115,12 +161,13 @@ def test_reply_sends_separate_actions_with_one_random_delay(monkeypatch, text, e
     monkeypatch.setattr(context, 'model_chat', model_chat)
     monkeypatch.setattr(context, 'submit_action', submit)
     monkeypatch.setattr(context, 'query_action', query_action, raising=False)
-    monkeypatch.setattr(reply_pacing, 'sleep', sleep)
     monkeypatch.setattr(reply_pacing, 'uniform', uniform)
-    asyncio.run(plugin.on_event(message, context))
-    asyncio.run(plugin.on_event(message, context))
+    start = context.now
+    run_round(plugin, context, message, duplicate=True)
     assert random_draws == [(0.0, 30.0)]
-    assert order == [first_delay, expected_parts[0], 1.0, expected_parts[1]]
+    assert [text for _, text in order] == list(expected_parts)
+    assert order[0][0] >= start + 2.5 + first_delay
+    assert order[1][0] >= order[0][0] + 1.0
     assert len({action.idempotency_key for action in context.actions}) == 2
 
 
@@ -157,17 +204,6 @@ def test_paragraphs_keep_single_line_breaks_and_code_fence_together():
         '试试这样\n第一步', code, '最后运行。\n\n看看结果。')
 
 
-def test_old_reply_is_replayed_with_its_original_boundaries():
-    plugin, context = create_plugin(), Context()
-    message = event()
-    key = 'ai-' + hashlib.sha256(message.event_id.encode()).hexdigest()
-    context.storage[key] = '之前第一段。\n\n之前第二段。'.encode()
-    asyncio.run(plugin.on_event(message, context))
-    assert context.calls == []
-    assert [item.send_message.message.plain_text for item in context.actions] == [
-        '之前第一段。\n\n之前第二段。']
-
-
 @pytest.mark.parametrize('text', ['是的', '好的。', '嗯嗯～', '哈哈哈', '👍', '…'])
 def test_trivial_acknowledgements_skip_model_and_sending(text):
     plugin, context = create_plugin(), Context()
@@ -188,7 +224,7 @@ def test_model_can_decline_reply_and_remember_incoming_text(monkeypatch):
         exchanges.append((operation, payload))
         return {'persona': 'default/1', 'messages': [{'role': 'system', 'text': '人设'}]}
 
-    async def model_chat(model, messages, timeout):
+    async def model_chat(model, messages, timeout, **kwargs):
         context.calls.append(messages)
         assert messages[0]['text'].startswith('人设')
         assert NO_REPLY in messages[0]['text']
@@ -196,11 +232,10 @@ def test_model_can_decline_reply_and_remember_incoming_text(monkeypatch):
 
     monkeypatch.setattr('ai_reply.desktop_context.exchange', exchange)
     monkeypatch.setattr(context, 'model_chat', model_chat)
-    asyncio.run(plugin.on_event(message, context))
-    asyncio.run(plugin.on_event(message, context))
+    run_round(plugin, context, message, duplicate=True)
     assert len(context.calls) == 1
     assert context.actions == []
-    assert [payload['answer'] for operation, payload in exchanges if operation == 'commit'] == ['', '']
+    assert [payload['answer'] for operation, payload in exchanges if operation == 'commit'] == ['']
 
 
 @pytest.mark.parametrize('conversation_type', [common.ConversationRef.PRIVATE,
@@ -210,16 +245,14 @@ def test_auto_reply_plain_text_and_replay_reuses_saved_answer(conversation_type)
     settings(plugin, model='configured-model', auto_reply=True, self_user_id='bot-user')
     message = event('  ordinary question  ')
     message.message_received.conversation.type = conversation_type
-    asyncio.run(plugin.on_event(message, context))
-    asyncio.run(plugin.on_event(message, context))
+    run_round(plugin, context, message, duplicate=True)
     assert len(context.calls) == 1
     model, messages, timeout = context.calls[0]
     assert (model, timeout) == ('configured-model', 30)
     assert NO_REPLY in messages[0]['text']
     assert ('这是群聊' in messages[0]['text']) == (conversation_type == common.ConversationRef.GROUP)
     assert messages[-1] == {'role': 'user', 'text': 'ordinary question'}
-    assert len(context.actions) == 2
-    assert context.actions[0].idempotency_key == context.actions[1].idempotency_key
+    assert len(context.actions) == 1
     assert context.actions[0].send_message.conversation == message.message_received.conversation
 
 
@@ -238,7 +271,7 @@ def test_auto_reply_leaves_empty_text_and_other_commands_untouched(text):
 def test_explicit_ai_command_works_in_both_modes(auto_reply):
     plugin, context = create_plugin(), Context()
     settings(plugin, auto_reply=auto_reply)
-    asyncio.run(plugin.on_event(event('/ai 是的'), context))
+    run_round(plugin, context, event('/ai 是的'))
     assert len(context.calls) == 1
     assert NO_REPLY not in context.calls[0][1][0]['text']
     assert context.calls[0][1][-1] == {'role': 'user', 'text': '是的'}
@@ -301,7 +334,7 @@ def test_disabling_auto_reply_restores_command_only_behavior():
     settings(plugin, auto_reply=False)
     asyncio.run(plugin.on_event(event('ordinary question'), context))
     assert context.calls == []
-    asyncio.run(plugin.on_event(event('/ai question'), context))
+    run_round(plugin, context, event('/ai question'))
     assert len(context.calls) == 1
     assert context.calls[0][0] == 'working-model'
     assert context.calls[0][1][-1] == {'role': 'user', 'text': 'question'}
@@ -311,9 +344,180 @@ def test_auto_reply_uncertain_provider_outcome_never_retries():
     plugin, context = create_plugin(), Context(PluginError(common.TIMEOUT))
     settings(plugin, auto_reply=True)
     message = event('ordinary question')
-    with pytest.raises(PluginError):
-        asyncio.run(plugin.on_event(message, context))
-    asyncio.run(plugin.on_event(message, context))
+    run_round(plugin, context, message, duplicate=True)
     assert len(context.calls) == 1
     assert context.actions == []
-    assert list(context.storage.values()) == [b'']
+    assert not context.state(message)['rounds']
+
+
+def test_new_message_replaces_waiting_draft_and_reuses_first_delay(monkeypatch):
+    plugin, context = create_plugin(), Context()
+    settings(plugin, auto_reply=True)
+    plugin.rounds.clock = lambda: context.now
+    first = event('周六想去杭州。', 'first')
+    later = event('只有半天。另外帮我写一句生日祝福。', 'later')
+    random_draws = []
+
+    def uniform(low, high):
+        random_draws.append((low, high))
+        return 20.0
+
+    async def model_chat(model, messages, timeout, **kwargs):
+        prompt = messages[-1]['text']
+        context.calls.append(prompt)
+        return SimpleNamespace(text=('半天可以逛西湖。\n\n祝你生日快乐。'
+                                     if '\n' in prompt else '周六可以走全天路线。'))
+
+    monkeypatch.setattr(reply_pacing, 'uniform', uniform)
+    monkeypatch.setattr(context, 'model_chat', model_chat)
+
+    async def run():
+        await plugin.on_event(first, context)
+        await context.tick(plugin, first)
+        first_ready = context.state(first)['rounds'][0]['first_ready']
+        assert not context.actions
+        await plugin.on_event(later, context)
+        await context.tick(plugin, first)
+        assert context.state(first)['rounds'][0]['first_ready'] == first_ready
+        assert not context.actions
+        await context.drain(plugin, first)
+
+    asyncio.run(run())
+    assert random_draws == [(0.0, 30.0)]
+    assert context.calls == ['周六想去杭州。', '周六想去杭州。\n只有半天。另外帮我写一句生日祝福。']
+    assert [action.send_message.message.plain_text for action in context.actions] == [
+        '半天可以逛西湖。', '祝你生日快乐。']
+
+
+def test_model_result_is_discarded_when_a_new_message_arrives_during_generation(monkeypatch):
+    plugin, context = create_plugin(), Context()
+    settings(plugin, auto_reply=True)
+    plugin.rounds.clock = lambda: context.now
+    first = event('我想订周六的票。', 'first')
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def model_chat(model, messages, timeout, **kwargs):
+        prompt = messages[-1]['text']
+        context.calls.append(prompt)
+        if len(context.calls) == 1:
+            started.set()
+            await release.wait()
+            return SimpleNamespace(text='可以买周六的。')
+        return SimpleNamespace(text='好的，按周日来安排。')
+
+    monkeypatch.setattr(context, 'model_chat', model_chat)
+
+    async def run():
+        await plugin.on_event(first, context)
+        await context.tick(plugin, first, wait=False)
+        await started.wait()
+        await plugin.on_event(event('改成周日。', 'correction'), context)
+        release.set()
+        await asyncio.gather(*plugin.rounds.workers.values())
+        assert context.state(first)['rounds'][0]['draft'] is None
+        await context.drain(plugin, first)
+
+    asyncio.run(run())
+    assert context.calls == ['我想订周六的票。', '我想订周六的票。\n改成周日。']
+    assert [action.send_message.message.plain_text for action in context.actions] == [
+        '好的，按周日来安排。']
+
+
+def test_continuous_private_messages_get_an_occasional_ack_then_one_final_reply(monkeypatch):
+    plugin, context = create_plugin(), Context()
+    settings(plugin, auto_reply=True)
+    plugin.rounds.clock = lambda: context.now
+    first = event('今天挺难受的。', 'first')
+    sent = []
+    send = context.submit_action
+
+    async def submit(action):
+        sent.append((context.now, action.send_message.message.plain_text))
+        return await send(action)
+
+    monkeypatch.setattr(context, 'submit_action', submit)
+
+    async def run():
+        await plugin.on_event(first, context)
+        for index in range(1, 37):
+            context.now += 2
+            await plugin.on_event(event(f'还有一件事，细节 {index}。', f'part-{index}'), context)
+            await plugin.rounds.advance(context, scope_key(first))
+        assert context.calls == []
+        assert 1 <= len(sent) <= 2
+        if len(sent) == 2:
+            assert sent[1][0] - sent[0][0] >= 22
+        await context.drain(plugin, first)
+
+    asyncio.run(run())
+    assert len(context.calls) == 1
+    assert '你在本轮已经接话' in context.calls[0][1][0]['text']
+    assert '今天挺难受的' in context.calls[0][1][-1]['text']
+    assert '细节 36' in context.calls[0][1][-1]['text']
+    assert sent[-1][1] == 'local answer'
+
+
+def test_group_speakers_do_not_share_a_round():
+    plugin, context = create_plugin(), Context()
+    settings(plugin, auto_reply=True)
+    plugin.rounds.clock = lambda: context.now
+    first = event('想问周六去哪里。', 'first')
+    second = event('想问周日去哪里。', 'second')
+    first.message_received.conversation.type = common.ConversationRef.GROUP
+    second.message_received.conversation.type = common.ConversationRef.GROUP
+    second.message_received.sender_id = 'another-sender'
+
+    async def run():
+        await plugin.on_event(first, context)
+        await plugin.on_event(second, context)
+        await context.drain(plugin, first)
+        await context.drain(plugin, second)
+
+    asyncio.run(run())
+    assert [call[1][-1]['text'] for call in context.calls] == [
+        '想问周六去哪里。', '想问周日去哪里。']
+
+
+def test_acknowledgement_enriches_active_round_without_extending_quiet_window():
+    plugin, context = create_plugin(), Context()
+    settings(plugin, auto_reply=True)
+    plugin.rounds.clock = lambda: context.now
+    first = event('行程先按半天算。', 'first')
+
+    async def run():
+        await plugin.on_event(first, context)
+        started = context.now
+        context.now += 2
+        await plugin.on_event(event('是的。', 'later'), context)
+        assert context.state(first)['rounds'][0]['last'] == started
+        await context.drain(plugin, first)
+
+    asyncio.run(run())
+    assert context.calls[0][1][-1]['text'] == '行程先按半天算。\n是的。'
+
+
+def test_new_worker_recovers_pending_action_without_resubmitting():
+    first = create_plugin()
+    resumed = create_plugin()
+    context = Context()
+    first.rounds.clock = resumed.rounds.clock = lambda: context.now
+    message = event()
+
+    async def run():
+        await first.on_event(message, context)
+        await context.tick(first, message)
+        key = scope_key(message)
+        state = context.state(message)
+        round_ = state['rounds'][0]
+        identifier = round_['id'] + '-formal-1-0'
+        round_['pending'] = {'id': identifier, 'kind': 'formal', 'text': 'local answer',
+                             'deadline': context.now + 60}
+        round_['frozen'] = True
+        await first.rounds.save(context, key, state)
+        await first.submit_part(context, message, identifier, identifier + '-reply',
+                                datetime.now(timezone.utc) + timedelta(minutes=1), 'local answer')
+        await context.drain(resumed, message)
+
+    asyncio.run(run())
+    assert len(context.actions) == 1
+    assert len(context.calls) == 1

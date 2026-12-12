@@ -281,18 +281,23 @@ class ReplyContext:
             raise ContextError('reply_context_invalid', 'Invalid turn')
         if len(event_id) > 256 or not re.fullmatch(r'(?:default|[0-9a-f-]{36})/[0-9]{1,12}', persona):
             raise ContextError('reply_context_invalid', 'Invalid turn identity')
+        incoming = request.get('incoming', [prompt])
+        if (not isinstance(incoming, list) or not 1 <= len(incoming) <= 48 or
+                any(not isinstance(message, str) or not message for message in incoming)):
+            raise ContextError('reply_context_invalid', 'Invalid incoming messages')
         with account.database() as database:
             inserted = database.execute(
                 'INSERT OR IGNORE INTO turns(scope,event_id,persona,prompt,answer) VALUES (?,?,?,?,?)',
                 (scope, event_id, persona, prompt[:280], answer[:280])).rowcount
             if not inserted:
                 return
-            for kind, value in remembered_facts(request['kind'], prompt[:280]):
-                if value:
-                    database.execute('INSERT INTO facts(scope,kind,value,event_id) VALUES (?,?,?,?) '
-                                     'ON CONFLICT(scope,kind) DO UPDATE SET value=excluded.value, '
-                                     'event_id=excluded.event_id,recorded_at=excluded.recorded_at',
-                                     (scope, kind, value, event_id))
+            for message in incoming:
+                for kind, value in remembered_facts(request['kind'], message[:280]):
+                    if value:
+                        database.execute('INSERT INTO facts(scope,kind,value,event_id) VALUES (?,?,?,?) '
+                                         'ON CONFLICT(scope,kind) DO UPDATE SET value=excluded.value, '
+                                         'event_id=excluded.event_id,recorded_at=excluded.recorded_at',
+                                         (scope, kind, value, event_id))
 
 
 def socket_path(layout):

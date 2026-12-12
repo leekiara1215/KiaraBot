@@ -20,6 +20,7 @@ parser.add_argument('--resource-root',type=Path)
 mode=parser.add_mutually_exclusive_group()
 mode.add_argument('--account-context',action='store_true')
 mode.add_argument('--reply-routing',action='store_true')
+mode.add_argument('--continuous-reply',action='store_true')
 arguments=parser.parse_args()
 resource_root=(arguments.resource_root or Path(__file__).resolve().parents[3]).resolve()
 directory=resource_root/'scripts/desktop'
@@ -43,6 +44,9 @@ seen=[]
 SILENCE_PROMPT = '这个话题就先说到这。'
 MULTIPART_PROMPT = '请分别发三条简短消息。'
 EXPECTED_PARTS = ['先发一句。', '接着发第二句。', '最后发第三句。']
+INITIAL_PROMPT = '周六想去杭州，怎么安排？'
+ADDED_PROMPT = '只有半天。另外帮我写一句生日祝福。'
+REVISED_PARTS = ['半天可以逛西湖。', '生日快乐，愿你天天开心。']
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -57,12 +61,14 @@ class Provider(BaseHTTPRequestHandler):
         content = {
             SILENCE_PROMPT: '[[KIARABOT_NO_REPLY]]',
             MULTIPART_PROMPT: '\n\n'.join(EXPECTED_PARTS),
+            INITIAL_PROMPT: '旧版全天路线。' * 12,
+            INITIAL_PROMPT + '\n' + ADDED_PROMPT: '\n\n'.join(REVISED_PARTS),
         }.get(prompt, 'AI_LOCAL_SUCCESS')
         answer={'id':'local-'+str(len(seen)),'choices':[{'message':{'role':'assistant','content':content},'finish_reason':'stop'}],'usage':{'prompt_tokens':5,'completion_tokens':3}}
         encoded=json.dumps(answer).encode()
         self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(encoded)));self.end_headers();self.wfile.write(encoded)
 
-def wait_reply(fake, fragment, seconds=40):
+def wait_reply(fake, fragment, seconds=60):
     end=time.monotonic()+seconds
     while time.monotonic()<end:
         for call in fake.action_calls():
@@ -71,7 +77,7 @@ def wait_reply(fake, fragment, seconds=40):
         time.sleep(.2)
     raise AssertionError('reply_not_observed:'+fragment)
 
-def wait_count(fake, count, seconds=40):
+def wait_count(fake, count, seconds=60):
     until=time.monotonic()+seconds
     while time.monotonic()<until:
         if len(fake.action_calls())>=count:
@@ -88,9 +94,13 @@ def private_message(message_id, text):
 
 
 def check_reply_routing(fake, message_id):
-    for offset, prompt in enumerate(['是的', SILENCE_PROMPT, MULTIPART_PROMPT]):
+    for offset, prompt in enumerate(['是的', SILENCE_PROMPT]):
         assert fake.send_event(private_message(message_id + offset, prompt)) > 0
-    wait_count(fake, 3, 55)
+    wait_model_calls(1)
+    # Allow the quiet round to persist its silent context before starting a new round.
+    time.sleep(7)
+    assert fake.send_event(private_message(message_id + 2, MULTIPART_PROMPT)) > 0
+    wait_count(fake, 3, 70)
     calls = fake.action_calls()
     assert [body['messages'][-1]['content'] for body in seen] == [SILENCE_PROMPT, MULTIPART_PROMPT]
     messages = seen[1]['messages']
@@ -102,6 +112,29 @@ def check_reply_routing(fake, message_id):
         assert [part for part in EXPECTED_PARTS if part in text] == [expected]
     return ['trivial_acknowledgement_skips_model', 'model_can_decline_reply',
             'silence_preserves_incoming_context', 'short_paragraphs_reach_onebot_as_three_sends']
+
+
+def wait_model_calls(count):
+    until = time.monotonic() + 30
+    while time.monotonic() < until:
+        if len(seen) >= count:
+            return
+        time.sleep(.1)
+    raise AssertionError('reply_not_observed:model_request')
+
+
+def check_continuous_reply(fake, message_id):
+    assert fake.send_event(private_message(message_id, INITIAL_PROMPT)) > 0
+    wait_model_calls(1)
+    assert fake.send_event(private_message(message_id + 1, ADDED_PROMPT)) > 0
+    wait_count(fake, 2, 70)
+    assert [body['messages'][-1]['content'] for body in seen] == [
+        INITIAL_PROMPT, INITIAL_PROMPT + '\n' + ADDED_PROMPT]
+    calls = fake.action_calls()
+    assert len(calls) == 2
+    for call, expected in zip(calls, REVISED_PARTS):
+        assert expected in json.dumps(call['params']['message'], ensure_ascii=False)
+    return ['incoming_message_revises_unsent_reply', 'two_topics_are_sent_separately']
 
 
 def check_context(p,fake,message_id):
@@ -201,6 +234,9 @@ try:
     elif arguments.reply_routing:
         stage('reply-routing')
         report['checks'].extend(check_reply_routing(fake,mid))
+    elif arguments.continuous_reply:
+        stage('continuous-reply')
+        report['checks'].extend(check_continuous_reply(fake,mid))
     else:
         try:
             stage('ai-message')

@@ -12,7 +12,7 @@ def valid_endpoint(endpoint):
         r'/tmp/kiarabot-context-[0-9]+/[0-9a-f]{24}\.sock', endpoint) is not None)
 
 
-async def exchange(endpoint, event, operation, *, prompt, persona=None, answer=None):
+async def exchange(endpoint, event, operation, *, prompt, persona=None, answer=None, incoming=None):
     conversation = event.message_received.conversation
     payload = {
         'operation': operation, 'account': event.source.account_id,
@@ -22,6 +22,8 @@ async def exchange(endpoint, event, operation, *, prompt, persona=None, answer=N
     }
     if persona is not None:
         payload.update(persona=persona, answer=answer[:280])
+    if incoming is not None:
+        payload['incoming'] = incoming
 
     async def request():
         reader, writer = await asyncio.open_unix_connection(endpoint, limit=65536)
