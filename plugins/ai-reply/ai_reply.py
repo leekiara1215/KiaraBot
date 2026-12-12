@@ -16,8 +16,19 @@ ACKNOWLEDGEMENTS = frozenset({
     '收到', '知道了', '明白了', '了解', '哈哈', '哈哈哈', '呵呵', 'ok', 'okay', 'lol',
 })
 CODE_FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+PART_NUMBER = '一二三四五六七八九'
+FORMAT_LEAD = re.compile(
+    r'(?:(?:好的?|行|可以)[，,。！!\s]+)?(?:那\s*)?(?:我\s*)?(?:就\s*)?'
+    r'(?:给你\s*)?(?:分成?|拆成)\s*[一二两三四五六七八九1-9１-９]\s*(?:条|段|句)\s*'
+    r'(?:来\s*)?(?:发(?:送|给你)?|说|回(?:复)?)\s*[：:。！!]?$'
+)
+CHAT_NUMBER = re.compile(r'^\s*第([' + PART_NUMBER + r'1-9１-９])(?:条|段|句)[：:、，,.。]\s*')
+LIST_NUMBER = re.compile(r'^\s*([1-9１-９])[.．、)）]\s*(?=\S)')
+INTRO_SEPARATOR = re.compile(r'[：:]')
 REPLY_FORMAT = ('用简短自然的聊天语气回答。通常一条就够了；有多个独立要点时，'
                 '用空行分隔成最多三条可独立发送的消息。直接输出消息正文。'
+                '分条时直接发内容，省略“我分几条发”之类的开场白和发送编号。'
+                '对方只是在调整聊天风格时，用一句自然的确认即可；需要对方提供信息时再提问。'
                 '把连续来信作为一轮理解。同一件事的补充合起来答，有不同的请求时分别回答。'
                 '留意对方最后补充或更正的信息。')
 AUTO_REPLY_RULE = ('只在回应能推动对话时回复，例如对方在提问、提出请求、表达需要回应的感受，'
@@ -42,30 +53,67 @@ def long_reply_parts(answer):
         yield answer
 
 
-def reply_parts(answer):
-    answer = answer.strip()
-    parts = []
-    lines = []
+def reply_lines(answer):
     fence = ''
-    saw_code_fence = False
-    for line in answer.splitlines(keepends=True):
-        marker = CODE_FENCE.match(line.rstrip('\r\n'))
+    for line in answer.strip().splitlines():
+        marker = CODE_FENCE.match(line)
+        outside = not fence and marker is None
         if marker:
             token, suffix = marker.groups()
             if not fence:
                 fence = token
-                saw_code_fence = True
             elif token.startswith(fence) and not suffix.strip():
                 fence = ''
-        if not fence and not line.strip() and len(parts) < MAX_REPLY_PARTS - 1:
-            if lines:
-                parts.append(''.join(lines).strip())
-                lines = []
-        else:
-            lines.append(line)
-    if parts or saw_code_fence:
-        return (*parts, ''.join(lines).strip())
-    return tuple(long_reply_parts(answer))
+        yield line, outside
+
+
+def message_labels(lines, announced):
+    labels = {}
+    numbers = []
+    for index, (line, outside) in enumerate(lines):
+        if not outside:
+            continue
+        label = CHAT_NUMBER.match(line) or (LIST_NUMBER.match(line) if announced else None)
+        if label and line[label.end():].strip():
+            number = label[1]
+            numbers.append(PART_NUMBER.index(number) + 1 if number in PART_NUMBER else int(number))
+            labels[index] = label.end()
+    if len(numbers) >= 2 and numbers == list(range(1, len(numbers) + 1)):
+        return labels
+    return {}
+
+
+def reply_parts(answer):
+    lines = list(reply_lines(answer))
+    if not lines:
+        return ()
+    announced = lines[0][1] and bool(FORMAT_LEAD.fullmatch(lines[0][0].strip()))
+    if announced:
+        lines = lines[1:]
+    elif lines[0][1]:
+        lead = INTRO_SEPARATOR.split(lines[0][0], maxsplit=1)
+        if (len(lead) == 2 and FORMAT_LEAD.fullmatch(lead[0].strip()) and
+                (CHAT_NUMBER.match(lead[1]) or LIST_NUMBER.match(lead[1]))):
+            announced = True
+            lines[0] = (lead[1], True)
+    labels = message_labels(lines, announced)
+    parts, block = [], []
+    for index, (line, outside) in enumerate(lines):
+        if index in labels or (outside and not line.strip()):
+            if block:
+                parts.append('\n'.join(block).strip())
+                block = []
+        if index in labels and announced:
+            block.append(line[labels[index]:])
+        elif line.strip() or not outside:
+            block.append(line)
+    if block:
+        parts.append('\n'.join(block).strip())
+    if len(parts) > MAX_REPLY_PARTS:
+        parts = [*parts[:MAX_REPLY_PARTS - 1], '\n\n'.join(parts[MAX_REPLY_PARTS - 1:])]
+    if len(parts) == 1 and all(outside for _, outside in lines):
+        return tuple(long_reply_parts(parts[0]))
+    return tuple(parts)
 
 
 class AiReply(Plugin):

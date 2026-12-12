@@ -60,7 +60,8 @@ class Provider(BaseHTTPRequestHandler):
         prompt = body['messages'][-1]['content']
         content = {
             SILENCE_PROMPT: '[[KIARABOT_NO_REPLY]]',
-            MULTIPART_PROMPT: '\n\n'.join(EXPECTED_PARTS),
+            MULTIPART_PROMPT: ('好，那我分三条发：\n\n第一条，' + EXPECTED_PARTS[0]
+                               + '\n\n第二条，' + EXPECTED_PARTS[1] + '\n第三条，' + EXPECTED_PARTS[2]),
             INITIAL_PROMPT: '旧版全天路线。' * 12,
             INITIAL_PROMPT + '\n' + ADDED_PROMPT: '\n\n'.join(REVISED_PARTS),
         }.get(prompt, 'AI_LOCAL_SUCCESS')
@@ -110,6 +111,7 @@ def check_reply_routing(fake, message_id):
     for call, expected in zip(calls, EXPECTED_PARTS):
         text = json.dumps(call['params']['message'], ensure_ascii=False)
         assert [part for part in EXPECTED_PARTS if part in text] == [expected]
+        assert not any(marker in text for marker in ('分三条发', '第一条，', '第二条，', '第三条，'))
     return ['trivial_acknowledgement_skips_model', 'model_can_decline_reply',
             'silence_preserves_incoming_context', 'short_paragraphs_reach_onebot_as_three_sends']
 

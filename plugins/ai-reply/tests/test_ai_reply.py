@@ -204,6 +204,29 @@ def test_paragraphs_keep_single_line_breaks_and_code_fence_together():
         '试试这样\n第一步', code, '最后运行。\n\n看看结果。')
 
 
+def test_message_numbers_and_opening_do_not_take_up_bubbles():
+    answer = ('好，那我分三条发：\n\n'
+              '第一条，短句为主。\n\n第二条，重点分开，不堆一起。\n'
+              '第三条，你觉得啰嗦我立刻收。')
+    assert reply_parts(answer) == (
+        '短句为主。', '重点分开，不堆一起。', '你觉得啰嗦我立刻收。')
+
+
+def test_announced_numeric_bubbles_and_regular_numbered_list():
+    plain_list = '1. 打开设置\n2. 检查端口\n3. 重启'
+    assert reply_parts(plain_list) == (plain_list,)
+    assert reply_parts('我分成 3 条来回复：\n' + plain_list) == ('打开设置', '检查端口', '重启')
+    assert reply_parts('那我分两条发：第一条，打开设置。\n第二条，检查端口。') == ('打开设置。', '检查端口。')
+    assert reply_parts('第二条：当事人可以申请复核。') == ('第二条：当事人可以申请复核。',)
+    assert reply_parts('第一条：合同一年。\n第二条：到期可续签。') == (
+        '第一条：合同一年。', '第二条：到期可续签。')
+
+
+def test_numbered_lines_in_a_code_fence_remain_literal():
+    code = '```text\n第一条，保留这个示例。\n\n第二条，保留这里的空行。\n```'
+    assert reply_parts(code) == (code,)
+
+
 @pytest.mark.parametrize('text', ['是的', '好的。', '嗯嗯～', '哈哈哈', '👍', '…'])
 def test_trivial_acknowledgements_skip_model_and_sending(text):
     plugin, context = create_plugin(), Context()
